@@ -1,1 +1,2 @@
 iface eth1 inet dhcp
+    metric 10
