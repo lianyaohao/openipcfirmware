@@ -1,2 +1,6 @@
 vfat
 exfat
+ipv6
+usbnet
+cdc_ether
+rndis_host
