@@ -9,7 +9,17 @@ case "$1" in
 		# the hotplug helper, and mdev -s walks only devices with a node, not
 		# the USB interfaces a driver binds to. Announce them again, so a phone
 		# already tethering at boot gets its driver like one plugged in later.
-		for uevent in /sys/bus/usb/devices/*:*/uevent; do
+		#
+		# The netdevice has its own line. It is not missed by mdev -s; its add
+		# fired while S35modules was still loading the driver, which is before
+		# this file made mdev the helper. Replaying the interface alone does not
+		# produce a second netdevice for an already bound driver, so a modem
+		# plugged in at power-on stayed at eth1 with carrier up and no address
+		# until something ifupped it by hand. usbnet.sh drops every interface
+		# whose driver is not rndis_host, cdc_ether or cdc_ncm, and the
+		# $INTERFACE rule matches only usb* and eth[1-9]*, so eth0 and wlan0
+		# are announced here and go nowhere.
+		for uevent in /sys/bus/usb/devices/*:*/uevent /sys/class/net/*/uevent; do
 			[ -w "$uevent" ] && echo add > "$uevent"
 		done
 		;;
