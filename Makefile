@@ -30,6 +30,8 @@ export CMAKE_POLICY_VERSION_MINIMUM := 3.5
 HOST_CFLAGS ?= -O2 -std=gnu17
 export HOST_CFLAGS
 
+include $(PWD)/general/toolchain-host.mk
+
 CONFIG = $(error variable BOARD not defined)
 TIMER := $(shell date +%s)
 
@@ -52,9 +54,11 @@ endif
 all: repack-final timer
 
 build: defconfig
+	@$(call CHECK_TOOLCHAIN_HOST)
 	@$(BR_MAKE) all -j$(shell nproc)
 
 br-%: defconfig
+	@$(if $(filter %config %clean,$(subst br-,,$@)),true,$(call CHECK_TOOLCHAIN_HOST))
 	@$(BR_MAKE) $(subst br-,,$@) -j$(shell nproc)
 
 defconfig: prepare
@@ -103,6 +107,26 @@ prepare:
 		sed -i 's|^HOST_CXXFLAGS += \$$(HOST_CFLAGS)$$|HOST_CXXFLAGS += $$(filter-out -std=%,$$(HOST_CFLAGS))|' \
 			$(TARGET)/buildroot-$(BR_VER)/package/Makefile.in; \
 	fi
+	@# Build host-tar without POSIX ACLs. Its configure finds the build host's
+	@# libacl on its own, and acl 2.4.0 declares acl_get_file_at(),
+	@# acl_set_file_at() and acl_delete_def_file_at() in <sys/acl.h>, with an
+	@# at_flags argument. tar 1.34's src/xattrs.c defines static wrappers of
+	@# the same names and different types, so host-tar stops with "conflicting
+	@# types for 'acl_get_file_at'", and with it every build from a fresh output
+	@# directory. Buildroot already builds the target tar --without-posix-acls
+	@# unless BR2_PACKAGE_ACL is set. The host tar only packs archives here and
+	@# needs no ACL support, and the wrappers sit under HAVE_POSIX_ACLS.
+	@# The flag goes in as its own `+=` line ahead of the host package's eval,
+	@# so it does not depend on how tar.mk spells HOST_TAR_CONF_OPTS; and if a
+	@# Buildroot bump moves that eval, prepare says so instead of leaving
+	@# host-tar to fail with the original error.
+	@if test -f $(TARGET)/buildroot-$(BR_VER)/package/tar/tar.mk; then \
+		tarmk=$(TARGET)/buildroot-$(BR_VER)/package/tar/tar.mk; \
+		grep -q '^HOST_TAR_CONF_OPTS += --without-posix-acls$$' $$tarmk || \
+		sed -i 's|^\$$(eval \$$(host-autotools-package))$$|HOST_TAR_CONF_OPTS += --without-posix-acls\n&|' $$tarmk; \
+		grep -q '^HOST_TAR_CONF_OPTS += --without-posix-acls$$' $$tarmk || { \
+			echo "prepare: could not add --without-posix-acls to host-tar in $$tarmk" >&2; exit 1; }; \
+	fi
 
 help:
 	@printf "BR-OpenIPC usage:\n \
@@ -111,7 +135,11 @@ help:
 	- make clean - remove defconfig and target folder\n \
 	- make package - list available packages\n \
 	- make distclean - remove buildroot and output folder\n \
-	- make br-linux - build linux kernel only\n\n"
+	- make br-linux - build linux kernel only\n\n \
+	Toolchains are downloaded for the build host, x86_64 or aarch64, as\n \
+	uname -m reports it. TOOLCHAIN_HOST_ARCH=x86_64 or aarch64 overrides\n \
+	that. Few platforms have an aarch64 toolchain published; for the others\n \
+	the build stops and says how to build one with make toolchain.\n\n"
 
 list:
 	@ls -1 br-ext-chip-*/configs
@@ -120,7 +148,7 @@ package:
 	@find $(PWD)/general/package/* -maxdepth 0 -type d -printf "br-%f\n" | grep -v patch
 
 toolname:
-	@echo toolchain.$(BR2_OPENIPC_SOC_VENDOR)-$(BR2_OPENIPC_SOC_FAMILY)
+	@echo toolchain.$(BR2_OPENIPC_SOC_VENDOR)-$(BR2_OPENIPC_SOC_FAMILY)$(OPENIPC_TOOLCHAIN_SUFFIX)
 
 clean:
 	@rm -rf $(TARGET)/build $(TARGET)/images $(TARGET)/per-package $(TARGET)/target
@@ -167,8 +195,14 @@ repack-final: build
 
 repack:
 ifeq ($(BR2_PACKAGE_OPENIPC_NFS_ROOT),y)
-ifeq ($(BR2_OPENIPC_SOC_VENDOR),"rockchip")
+# The kernel the board's U-Boot boots, by the build's configuration rather
+# than by what a reused output directory holds: the vendor U-Boot's Android
+# boot image (rv1109_emmc_lite), the FIT (zImage + devicetree) of a board
+# that builds no uImage (rv1109_lite, rv1126_lite), or the uImage.
+ifeq ($(BR2_LINUX_KERNEL_IMAGE_NAME),"zboot.img")
 	@$(call PREPARE_REPACK,zboot.img,16384,,,nfs-root)
+else ifneq ($(and $(BR2_LINUX_KERNEL_ZIMAGE),$(BR2_LINUX_KERNEL_DTS_SUPPORT),$(wildcard $(PWD)/br-ext-chip-$(subst ",,$(BR2_OPENIPC_SOC_VENDOR))/board/$(subst ",,$(BR2_OPENIPC_SOC_FAMILY))/nand-fit.its)),)
+	@$(call PREPARE_REPACK,fitImage,16384,,,nfs-root)
 else
 	@$(call PREPARE_REPACK,uImage,16384,,,nfs-root)
 endif
@@ -179,35 +213,15 @@ ifneq ($(wildcard $(TARGET)/images/firmware.bin),)
 # kernel splits at boot, whatever bootloader loaded it, shipped as the -split
 # package. Only its whole is bounded: the chip, less what comes before the
 # firmware partition (BR2_OPENIPC_NOR_FIRMWARE_OFFSET) and the smallest overlay
-# worth keeping (256K).
-#
-# A board whose older cameras upgrade from fixed slots also ships those, the
-# plain package of uImage and rootfs. The uImage stays a 64 KiB block short of
-# its 2 MiB slot: under 1984K, which CHECK_SIZE, counting whole KB, enforces as
-# 1983K. The kernel, U-Boot and sysupgrade tell the layouts apart by where the
-# squashfs is: at the block right after the uImage is the split layout, at the
-# slot boundary fixed slots. A fixed-slot uImage ending in the slot's last block
-# would be both.
-#
-# The fixed-slot package is the extra: a build whose uImage or rootfs has
-# outgrown its slot ships the split package alone rather than failing, and
-# says so. Cameras on fixed slots then upgrade to the split layout, which
-# sysupgrade and defib install from the -split package.
-ifeq ($(BR2_OPENIPC_NOR_FIXED_PACKAGE),y)
-ifeq ($(BR2_OPENIPC_FLASH_SIZE),"8")
-	@$(if $(and $(call FIXED_SLOTS_FIT,5120),$(UBOOT_ROOTMTD_FITS)),$(call PREPARE_REPACK,uImage,1983,rootfs.squashfs,5120,nor),$(call FIXED_SLOTS_SKIP,5120))
-else
-	@$(if $(call FIXED_SLOTS_FIT,8192),$(call PREPARE_REPACK,uImage,1983,rootfs.squashfs,8192,nor),$(call FIXED_SLOTS_SKIP,8192))
-endif
-endif
+# worth keeping (256K). The split package is the only NOR package such a
+# board ships: cameras still on fixed slots move to it through sysupgrade
+# and defib, which install it over either layout.
 	@$(call CHECK_SIZE,firmware.bin,$(shell expr $(subst ",,$(BR2_OPENIPC_FLASH_SIZE)) \* 1024 - $$(( $(or $(BR2_OPENIPC_NOR_FIRMWARE_OFFSET),0x50000) / 1024 )) - 256))
 	@$(call CHECK_KERNEL_READ)
 	@$(call REPACK_NOR_SPLIT)
 else
 ifeq ($(BR2_TARGET_ROOTFS_SQUASHFS),y)
-ifeq ($(BR2_OPENIPC_SOC_VENDOR),"rockchip")
-	@$(call PREPARE_REPACK,zboot.img,4096,rootfs.squashfs,8192,nor)
-else ifeq ($(BR2_OPENIPC_FLASH_SIZE),"8")
+ifeq ($(BR2_OPENIPC_FLASH_SIZE),"8")
 ifneq ($(UBOOT_ROOTMTD_VENDOR),)
 	@$(call CHECK_UBOOT_ROOTMTD)
 endif
@@ -220,8 +234,12 @@ endif
 # A NOR+NAND build (ultimate with BR2_TARGET_ROOTFS_UBI) packages its NAND
 # image whichever NOR layout it ships.
 ifeq ($(BR2_TARGET_ROOTFS_UBI),y)
-ifneq ($(filter $(BR2_OPENIPC_SOC_VENDOR),"rockchip" "sigmastar"),)
-	@$(call PREPARE_REPACK,,,rootfs.ubi,16384,nand)
+# SigmaStar: rootfs.ubi is the whole UBI image (kernel, rootfs, rootfs_data
+# and `other` volumes) a fresh install writes from RAM, held to the 24M the
+# installer stages, as the FIT NAND images below are. The infinity6e ultimate
+# images carry the NPU's models and take it past 16M.
+ifneq ($(filter "sigmastar",$(BR2_OPENIPC_SOC_VENDOR)),)
+	@$(call PREPARE_REPACK,,,rootfs.ubi,24576,nand)
 else ifneq ($(wildcard $(PWD)/br-ext-chip-$(subst ",,$(BR2_OPENIPC_SOC_VENDOR))/board/$(subst ",,$(BR2_OPENIPC_SOC_FAMILY))/nand-fit.its),)
 # FIT NAND (board/<family>/nand-fit.its): the kernel lives inside the UBIFS
 # rootfs (/boot, see external.mk), so the package carries what sysupgrade
@@ -238,18 +256,58 @@ else ifneq ($(wildcard $(PWD)/br-ext-chip-$(subst ",,$(BR2_OPENIPC_SOC_VENDOR))/
 # about 29.5M. Its parts have 128M of DDR, so the image still clears U-Boot,
 # but a fresh install has to stage at least 0x1E00000 for it -- the 0x1800000
 # above would truncate it. sysupgrade writes rootfs.ubifs and is unaffected.
-ifeq ($(BR2_OPENIPC_SOC_FAMILY),"gk7205v500")
+#
+# rv1126 (RV1126, RV1109) is held to 32M for the same reason: rockchip-rknpu's
+# NPU runtime and driver (6 MB) and rknpu-models' detector (2.7 MB) take
+# rootfs.ubi to about 26.5M. Its U-Boot stages a fresh install at 0x01000000
+# of at least 256M of DDR (512M on the boards OpenIPC builds for), so 32M
+# there ends at 48M, far below U-Boot at the top.
+ifneq ($(filter "gk7205v500" "rv1126",$(BR2_OPENIPC_SOC_FAMILY)),)
 	@$(call CHECK_SIZE,rootfs.ubi,32768)
 else
 	@$(call CHECK_SIZE,rootfs.ubi,24576)
 endif
 	@$(call REPACK_NAND_FIT)
+else ifneq ($(wildcard $(PWD)/br-ext-chip-$(subst ",,$(BR2_OPENIPC_SOC_VENDOR))/board/$(subst ",,$(BR2_OPENIPC_SOC_FAMILY))/ubinize-nand.cfg),)
+	@$(call CHECK_SIZE,rootfs.ubi,24576)
+	@$(call REPACK_NAND_UBIFS)
 else
 	@$(call PREPARE_REPACK,uImage,4096,rootfs.ubi,16384,nand)
 endif
 endif
 ifeq ($(BR2_TARGET_ROOTFS_INITRAMFS),y)
 	@$(call PREPARE_REPACK,uImage,16384,,,initramfs)
+endif
+# An SD card board (ax630c_lite) has no flash image: genimage's sdcard.img
+# (board/<family>/*-genimage.cfg) is the whole card, kernel and ext4 rootfs.
+ifeq ($(BR2_TARGET_ROOTFS_EXT2),y)
+ifneq ($(wildcard $(TARGET)/images/sdcard.img),)
+	@$(call REPACK_SD)
+endif
+# An eMMC board (rk35xx) also gets the two files U-Boot's recovery writes to
+# the eMMC: the kernel FIT and the ext4 rootfs (board's post-image.sh). Not
+# the vendor-boot eMMC board below, whose output directory can still hold a
+# NAND build's fitImage.<soc> (rv1109_lite, the same SoC model).
+ifeq ($(findstring post-image-emmc,$(BR2_ROOTFS_POST_IMAGE_SCRIPT)),)
+ifneq ($(wildcard $(TARGET)/images/fitImage.$(subst ",,$(BR2_OPENIPC_SOC_MODEL))),)
+	@$(call CHECK_SIZE,fitImage.$(BR2_OPENIPC_SOC_MODEL),32768)
+	@$(call REPACK_EMMC,fitImage rootfs.ext4)
+endif
+endif
+# eMMC (rv1109 + vendor boot_android): zboot.img + rootfs.ext2 + flash.fls,
+# produced by post-image-emmc.sh. The stock U-Boot and the partition table stay
+# untouched. flash.fls is a vendor container, not a raw partition image; it is
+# installed through the stock web UI (`Main`), not dd'ed into boot/system.
+#
+# Keyed on the post-image script, not BR2_TARGET_ROOTFS_EXT2 alone: ax630c
+# (sdcard.img) and rk35xx (fitImage + rootfs.ext4) also enable an ext4 rootfs
+# and have their own repack paths above. 16384 KiB is boot_a's GPT size (p4),
+# the slot the vendor U-Boot reads zboot.img from; a larger image cannot be
+# written there.
+ifneq ($(findstring post-image-emmc,$(BR2_ROOTFS_POST_IMAGE_SCRIPT)),)
+	@$(call CHECK_SIZE,zboot.img,16384)
+	@$(call REPACK_EMMC,zboot.img rootfs.ext2 flash.fls,copy)
+endif
 endif
 endif
 
@@ -261,6 +319,7 @@ size-report:
 	OPENIPC_VARIANT=$(BR2_OPENIPC_VARIANT) \
 	BR2_OPENIPC_FLASH_SIZE=$(BR2_OPENIPC_FLASH_SIZE) \
 	BR2_OPENIPC_SOC_VENDOR=$(BR2_OPENIPC_SOC_VENDOR) \
+	BR2_OPENIPC_SOC_FAMILY=$(BR2_OPENIPC_SOC_FAMILY) \
 	BR2_TARGET_ROOTFS_SQUASHFS=$(BR2_TARGET_ROOTFS_SQUASHFS) \
 	BR2_TARGET_ROOTFS_UBI=$(BR2_TARGET_ROOTFS_UBI) \
 	python3 $(PWD)/general/scripts/size_report.py
@@ -328,6 +387,42 @@ define BUNDLE_SDK
 	fi
 endef
 
+# An aarch64 host can run only an aarch64-hosted toolchain, and the release has
+# one for a few platforms. For the rest Buildroot would download the x86_64
+# compiler, unpack it, and fail on the first compile, after it has spent many
+# minutes building host tools. This stops the build before that, while it is
+# still cheap to say what to do. The release is asked directly, so publishing an
+# archive is all it takes for a platform to pass. An archive already in the
+# download directory passes too, which is how a locally built one gets used.
+# A network failure is left to Buildroot's own download to report.
+# Configuration and cleanup targets (br-menuconfig, br-linux-savedefconfig,
+# br-linux-dirclean and the like) need no compiler, so they skip the check.
+ifeq ($(TOOLCHAIN_HOST_ARCH)$(BR2_TOOLCHAIN_EXTERNAL_DOWNLOAD),aarch64y)
+define CHECK_TOOLCHAIN_HOST
+	eval "$$($(BR_MAKE) -s --no-print-directory printvars QUOTED_VARS=YES \
+		VARS='TOOLCHAIN_EXTERNAL_CUSTOM_SITE TOOLCHAIN_EXTERNAL_CUSTOM_SOURCE TOOLCHAIN_EXTERNAL_CUSTOM_DL_DIR')"; \
+	src=$$TOOLCHAIN_EXTERNAL_CUSTOM_SOURCE; dl=$$TOOLCHAIN_EXTERNAL_CUSTOM_DL_DIR; \
+	test -n "$$src" -a -n "$$dl" || { echo "toolchain check: Buildroot did not report the toolchain archive" >&2; exit 1; }; \
+	test -e "$$dl/$$src" && exit 0; \
+	wget -q --spider "$$TOOLCHAIN_EXTERNAL_CUSTOM_SITE/$$src"; rc=$$?; \
+	test $$rc -ne 8 && exit 0; \
+	{ echo; \
+	echo "No aarch64-hosted toolchain is published for $(BOARD) ($(BR2_OPENIPC_SOC_VENDOR)-$(BR2_OPENIPC_SOC_FAMILY)):"; \
+	echo "$$TOOLCHAIN_EXTERNAL_CUSTOM_SITE/$$src does not exist."; \
+	echo; \
+	echo "Build it on this machine, which takes about an hour, in an output directory of its own:"; \
+	echo; \
+	echo "  make BOARD=$(BOARD) TARGET=$(PWD)/output-toolchain toolchain"; \
+	echo "  mkdir -p $$dl"; \
+	echo "  cp $(PWD)/output-toolchain/images/*_sdk-buildroot.tar.gz $$dl/$$src"; \
+	echo; \
+	echo "Then run this make again; it uses the archive from that directory."; \
+	echo "TOOLCHAIN_HOST_ARCH=x86_64 selects the x86_64 toolchain, which runs only under emulation."; \
+	echo; } >&2; \
+	exit 1
+endef
+endif
+
 define PREPARE_REPACK
 	$(if $(1),$(call CHECK_SIZE,$(1),$(2)))
 	$(if $(3),$(call CHECK_SIZE,$(3),$(4)))
@@ -362,9 +457,6 @@ endef
 # 5120K slot holds 4K less. An image over the slot is CHECK_SIZE's to report.
 UBOOT_ROOTMTD_VENDOR = $(filter $(BR2_OPENIPC_SOC_VENDOR),"sigmastar" "xiongmai")
 UBOOT_ROOTMTD_LIMIT = $(shell echo $$((5120 * 1024 - 4096)))
-UBOOT_ROOTMTD_USED = $(shell od -An -tu8 -j40 -N8 $(TARGET)/images/rootfs.squashfs 2>/dev/null | tr -d ' ')
-UBOOT_ROOTMTD_FITS = $(if $(UBOOT_ROOTMTD_VENDOR),$(shell [ -n "$(UBOOT_ROOTMTD_USED)" ] && \
-	[ $(UBOOT_ROOTMTD_USED) -lt $(UBOOT_ROOTMTD_LIMIT) ] && echo y),y)
 
 define CHECK_UBOOT_ROOTMTD
 	used=$$(od -An -tu8 -j40 -N8 $(TARGET)/images/rootfs.squashfs | tr -d ' '); \
@@ -404,24 +496,6 @@ define REPACK_FIRMWARE
 	rm -f $(TARGET)/images/*.md5sum
 endef
 
-# Whether uImage and rootfs.squashfs fit the fixed slots beside a split image:
-# the uImage under 1984K (see the repack target), the rootfs within $(1) KB,
-# both counted in whole KB as CHECK_SIZE counts them. "y" or empty.
-FIXED_SLOTS_FIT = $(shell k=$$(( $$(stat -c %s $(TARGET)/images/uImage 2>/dev/null || echo 0) / 1024 )); \
-	r=$$(( $$(stat -c %s $(TARGET)/images/rootfs.squashfs 2>/dev/null || echo 0) / 1024 )); \
-	[ $$k -gt 0 ] && [ $$k -le 1983 ] && [ $$r -gt 0 ] && [ $$r -le $(1) ] && echo y)
-
-define FIXED_SLOTS_SKIP
-	k=$$(( $$(stat -c %s $(TARGET)/images/uImage) / 1024 )); \
-	r=$$(( $$(stat -c %s $(TARGET)/images/rootfs.squashfs) / 1024 )); \
-	over=; \
-	[ $$k -le 1983 ] || over="uImage $${k}KB/1983KB"; \
-	[ $$r -le $(1) ] || over="$${over:+$$over, }rootfs.squashfs $${r}KB/$(1)KB"; \
-	[ -n "$$over" ] || over="rootfs.squashfs $(UBOOT_ROOTMTD_USED)B (U-Boot's 5120k slot takes under $(UBOOT_ROOTMTD_LIMIT)B)"; \
-	echo "::warning::$(BR2_OPENIPC_SOC_MODEL) $(BR2_OPENIPC_VARIANT): $$over outgrew the fixed slot;" \
-		"shipping the split package only"
-endef
-
 # The split NOR package: firmware.bin alone, under its own name so a sysupgrade
 # that predates the layout never sees it. Copies, as REPACK_NAND_FIT does.
 define REPACK_NOR_SPLIT
@@ -430,6 +504,33 @@ define REPACK_NOR_SPLIT
 	# Checksums first, as in REPACK_FIRMWARE.
 	cd $(TARGET)/images && tar -czf openipc.$(BR2_OPENIPC_SOC_MODEL)-nor-$(BR2_OPENIPC_VARIANT)-split.tgz \
 		firmware.bin.$(BR2_OPENIPC_SOC_MODEL).md5sum firmware.bin.$(BR2_OPENIPC_SOC_MODEL)
+	rm -f $(TARGET)/images/*.md5sum
+endef
+
+# The SD card package: the card image, written whole with dd or a card
+# flasher. Copies, as REPACK_NAND_FIT does.
+define REPACK_SD
+	cd $(TARGET)/images && cp -f sdcard.img sdcard.img.$(BR2_OPENIPC_SOC_MODEL) && \
+		md5sum sdcard.img.$(BR2_OPENIPC_SOC_MODEL) > sdcard.img.$(BR2_OPENIPC_SOC_MODEL).md5sum
+	# Checksums first, as in REPACK_FIRMWARE.
+	cd $(TARGET)/images && tar -czf openipc.$(BR2_OPENIPC_SOC_MODEL)-sd-$(BR2_OPENIPC_VARIANT).tgz \
+		sdcard.img.$(BR2_OPENIPC_SOC_MODEL).md5sum sdcard.img.$(BR2_OPENIPC_SOC_MODEL)
+	rm -f $(TARGET)/images/*.md5sum
+endef
+
+# The eMMC package: the images U-Boot's recovery (rk35xx: fitImage.<soc> and
+# rootfs.ext4.<soc>) or the web-UI FLS flow (rv1109: zboot.img, rootfs.ext2,
+# flash.fls) writes to the eMMC. $1 is the image list; $2 non-empty copies
+# each to <name>.<soc> first (the rv1109 build leaves them unsuffixed; the
+# rk35xx post-image already names them with the suffix).
+define REPACK_EMMC
+	$(if $(2),cd $(TARGET)/images && for f in $(1); do cp -f $$f $$f.$(BR2_OPENIPC_SOC_MODEL) || exit 1; done,)
+	cd $(TARGET)/images && for f in $(1); do \
+		md5sum $$f.$(BR2_OPENIPC_SOC_MODEL) > $$f.$(BR2_OPENIPC_SOC_MODEL).md5sum || exit 1; done
+	# Checksums first, as in REPACK_FIRMWARE.
+	cd $(TARGET)/images && tar -czf openipc.$(BR2_OPENIPC_SOC_MODEL)-emmc-$(BR2_OPENIPC_VARIANT).tgz \
+		$(foreach f,$(1),$(f).$(BR2_OPENIPC_SOC_MODEL).md5sum) \
+		$(foreach f,$(1),$(f).$(BR2_OPENIPC_SOC_MODEL))
 	rm -f $(TARGET)/images/*.md5sum
 endef
 
@@ -445,5 +546,22 @@ define REPACK_NAND_FIT
 	cd $(TARGET)/images && tar -czf openipc.$(BR2_OPENIPC_SOC_MODEL)-nand-$(BR2_OPENIPC_VARIANT).tgz \
 		$(foreach f,$(NAND_FIT_IMAGES),$(f).$(BR2_OPENIPC_SOC_MODEL).md5sum) \
 		$(foreach f,$(NAND_FIT_IMAGES),$(f).$(BR2_OPENIPC_SOC_MODEL))
+	rm -f $(TARGET)/images/*.md5sum
+endef
+
+# UBIFS NAND package without FIT (kernel carried inside UBIFS as /boot/uImage,
+# e.g. Novatek openipc-novatek U-Boot whose fwupd writes rootfs.ubifs.<soc>).
+# When a NOR+NAND ultimate build also ran REPACK_FIRMWARE, uImage has already
+# been renamed to uImage.<soc>, so copy only when the unsuffixed file exists.
+NAND_UBIFS_IMAGES = uImage rootfs.ubifs rootfs.ubi
+define REPACK_NAND_UBIFS
+	cd $(TARGET)/images && for f in $(NAND_UBIFS_IMAGES); do \
+		if [ -f $$f ]; then cp -f $$f $$f.$(BR2_OPENIPC_SOC_MODEL); fi && \
+		test -f $$f.$(BR2_OPENIPC_SOC_MODEL) && \
+		md5sum $$f.$(BR2_OPENIPC_SOC_MODEL) > $$f.$(BR2_OPENIPC_SOC_MODEL).md5sum || exit 1; done
+	# Checksums first, as in REPACK_FIRMWARE.
+	cd $(TARGET)/images && tar -czf openipc.$(BR2_OPENIPC_SOC_MODEL)-nand-$(BR2_OPENIPC_VARIANT).tgz \
+		$(foreach f,$(NAND_UBIFS_IMAGES),$(f).$(BR2_OPENIPC_SOC_MODEL).md5sum) \
+		$(foreach f,$(NAND_UBIFS_IMAGES),$(f).$(BR2_OPENIPC_SOC_MODEL))
 	rm -f $(TARGET)/images/*.md5sum
 endef

@@ -213,7 +213,20 @@ if [ "$2" = upgrade ]; then
     [ -n "${STUB_UPGRADE:-}" ] && { echo "$STUB_UPGRADE"; exit 0; }
     exit 1
 fi
+# bootargs, and the mtdparts variable OpenIPC U-Boot refers to in them: what the env
+# file holds (fw_setenv below writes it), none without one.
+if [ "$2" = bootargs ] || [ "$2" = mtdparts ]; then
+    [ -f "${FLASH_LOG%/*}/env.$2" ] || exit 1
+    cat "${FLASH_LOG%/*}/env.$2"; exit 0
+fi
 echo "${STUB_SOC:-ssc338q}"'
+# STUB_SETENV_LIE: a bootloader env that does not keep what it is given.
+stub fw_setenv '
+echo "fw_setenv $*" >> "$FLASH_LOG"
+case "$1" in bootargs|mtdparts) ;; *) exit 0 ;; esac
+[ -f "${FLASH_LOG%/*}/env.$1" ] || exit 0
+if [ -n "${STUB_SETENV_LIE:-}" ]; then echo garbled > "${FLASH_LOG%/*}/env.$1"; exit 0; fi
+printf "%s\n" "$2" > "${FLASH_LOG%/*}/env.$1"'
 stub killall    'echo "killall $*" >> "$FLASH_LOG"; exit 0'
 stub ntpd       'exit 0'
 # Three shapes reach this.
@@ -246,7 +259,9 @@ done
 out=""; prev=""; ranged=0; head=0; w=0; url=""
 for a in "$@"; do
     [ "$prev" = "-o" ] && out=$a
-    [ "$a" = "-r" ] && ranged=1
+    # -r 0-0 is probe_url asking for one byte: answered like any other
+    # request (STUB_CURL_RC); the other ranges are the gzip trailer probe.
+    [ "$prev" = "-r" ] && [ "$a" != "0-0" ] && ranged=1
     [ "$a" = "-sIL" ] && head=1
     [ "$a" = "-w" ] && w=1
     case "$a" in http*://*) url=$a ;; esac
@@ -292,6 +307,20 @@ if [ "$head" = "1" ]; then
     exit 0
 fi
 [ "$out" = "-" ] && [ -n "${STUB_DL_FILE:-}" ] && cat "$STUB_DL_FILE"
+# self_update: master'"'"'s script, when a test supplies one. Each fetch is noted.
+case "$url" in */general/overlay/usr/sbin/sysupgrade)
+    echo "$url" >> "${FLASH_LOG%/*}/self-fetches"
+    [ -n "${STUB_SELF_SCRIPT:-}" ] && [ -n "$out" ] && cp "$STUB_SELF_SCRIPT" "$out"
+    ;;
+esac
+# manifest_lists_build: the rollback line streams the index to awk and stages
+# nothing in /tmp (#2976). STUB_MANIFEST_RC is a transfer that did not finish.
+case "$out:$url" in :*/manifest.flat)
+    echo "stream" >> "${FLASH_LOG%/*}/manifest-fetches"
+    [ -n "${STUB_MANIFEST:-}" ] && cat "$STUB_MANIFEST"
+    exit "${STUB_MANIFEST_RC:-0}"
+    ;;
+esac
 # fetch_manifest: the channel/build index, when a test supplies one.
 # Each fetch is noted, as the file itself does not outlive the run.
 case "$out" in */manifest.*.flat)
@@ -388,8 +417,24 @@ case "$applet" in
                             [ "1" = "$STUB_FLASHCP_FAIL" ] && exit 1 ;;
     # follow_start: the console tail and the log server, logged, not run.
     tail|nc)                echo "$applet $*" >> "$FLASH_LOG" ;;
-    kill|ubirmvol|ubirsvol|ubimkvol)
+    kill|ubirmvol|ubimkvol)
                             echo "$applet $*" >> "$FLASH_LOG" ;;
+    # UBI resizes the volume, and sysfs and the gluebi mtd of the volume in
+    # /proc/mtd follow it, as on a camera.
+    ubirsvol)               echo "$applet $*" >> "$FLASH_LOG"
+                            [ -n "$UBI_SYS" ] || exit 0
+                            shift; id=; nm=; sz=
+                            while [ $# -gt 0 ]; do
+                                case "$1" in -n) id=$2; shift 2 ;; -N) nm=$2; shift 2 ;; -s) sz=$2; shift 2 ;; *) shift ;; esac
+                            done
+                            for v in "$UBI_SYS"/ubi0_*; do
+                                n=$(cat "$v/name")
+                                [ -n "$nm" ] && [ "$n" != "$nm" ] && continue
+                                [ -n "$id" ] && [ "${v##*_}" != "$id" ] && continue
+                                echo $((sz / $(cat "$v/usable_eb_size"))) > "$v/reserved_ebs"
+                                m="${UBI_SYS%/sys/class/ubi}/proc/mtd"
+                                [ -f "$m" ] && sed -i "s/^\(mtd[0-9]*: \)[0-9a-f]*\( [0-9a-f]* \"$n\"\)\$/\1$(printf %08x "$sz")\2/" "$m"
+                            done ;;
     umount)                 echo "$applet $*" >> "$FLASH_LOG"
                             case "$*" in *overlay.old*) [ "1" = "$STUB_OVL_UMOUNT_FAIL" ] && exit 1 ;; esac
                             exit "${STUB_BB_UMOUNT_RC:-0}" ;;
@@ -410,10 +455,23 @@ exit 0'
 stub mount '
 [ $# -eq 0 ] && { cat "$SDMOUNTS" 2>/dev/null; exit 0; }
 target=${!#}
+# teach_init_restart binds a copy of the inittab over the real one. Copying it
+# there stands in for the bind; STUB_BIND_RC injects a kernel that refuses.
+case " $* " in *" -o bind "*)
+    echo "mount bind ${@: -2:1} $target" >> "$FLASH_LOG"
+    [ "${STUB_BIND_RC:-0}" = 0 ] || exit "$STUB_BIND_RC"
+    cp "${@: -2:1}" "$target"; exit 0 ;;
+esac
 # STUB_MOUNT models the VERIFY-mount (a squashfs image over a loop device). The
 # ramfs pivot mounts tmpfs and relocates existing mounts; those are a different
 # operation and must not inherit the fault being injected, or the hang case
 # wedges before the code under test is even reached.
+# STUB_MOVE_HIDES_PROC: moving /proc into the RAM root takes /proc/mtd with it,
+# as on a camera, so a read of it after the move fails as it would there.
+case " $* " in *" -o move /proc "*)
+    [ "1" = "$STUB_MOVE_HIDES_PROC" ] && mv "${FLASH_LOG%/tmp/*}/proc/mtd" "${FLASH_LOG%/tmp/*}/proc/mtd.moved"
+    exit 0 ;;
+esac
 for a in "$@"; do
     case "$a" in
         # quiesce_overlay remounts the jffs2 read-only before the erase. Log it
@@ -459,6 +517,21 @@ case "${STUB_MOUNT:-ok}" in
         [ -n "${STUB_IMG_PLATFORM:-}" ] &&
             echo "BUILD_PLATFORM=$STUB_IMG_PLATFORM" >> "$target/etc/os-release"
         echo "openipc-${STUB_IMG_SOC:-ssc338q}" > "$target/etc/hostname"
+        # The kernel modules the image carries, by file name; "none" for a
+        # /lib/modules with nothing in it. Unset leaves no /lib/modules. The
+        # stub writes into the mount point itself, so files from an earlier run
+        # are cleared first: a real mount shows the image alone.
+        rm -rf "$target/lib/modules" "$target/usr/sbin/zerotier-one"
+        # STUB_IMG_ZEROTIER=1: the image carries zerotier-one.
+        if [ "${STUB_IMG_ZEROTIER:-}" = 1 ]; then
+            mkdir -p "$target/usr/sbin"; : > "$target/usr/sbin/zerotier-one"
+        fi
+        if [ -n "${STUB_IMG_MODULES:-}" ]; then
+            mkdir -p "$target/lib/modules/4.4/extra"
+            for m in $STUB_IMG_MODULES; do
+                [ "$m" = none ] || : > "$target/lib/modules/4.4/extra/$m"
+            done
+        fi
         exit 0 ;;
     fail)
         echo "mount: mounting /dev/loop0 on $target failed: Invalid argument" >&2
@@ -527,9 +600,14 @@ set_ubi() {
         echo 126976 > "$u/ubi0_$i/usable_eb_size"
         ebs=2; [ "$name" = rootfs ] && ebs=${1:-2}
         [ "$name" = rootfs_data ] && ebs=${3:-2}
+        [ "$name" = other ] && ebs=${UBI_OTHER:-2}
         echo "$ebs" > "$u/ubi0_$i/reserved_ebs"
         i=$((i + 1))
     done
+    # The device's own unreserved LEBs (UBI_FREE), which a growing volume
+    # takes first.
+    mkdir -p "$u/ubi0"
+    echo "${UBI_FREE:-0}" > "$u/ubi0/avail_eraseblocks"
 }
 
 # A UBIFS image: superblock node magic at 0 (0x06101831, little-endian), node
@@ -603,10 +681,14 @@ run() {
         STUB_IMG_SOC="${STUB_IMG_SOC:-ssc338q}" \
         STUB_IMG_VERSION="${STUB_IMG_VERSION:-2026.07.11}" \
         STUB_IMG_PLATFORM="${STUB_IMG_PLATFORM:-}" \
+        STUB_IMG_MODULES="${STUB_IMG_MODULES:-}" \
+        STUB_IMG_ZEROTIER="${STUB_IMG_ZEROTIER:-}" \
+        NET_SYS="$SB/sys/class/net" NET_ROUTE="$SB/proc/net/route" \
+        ZEROTIER_CONF="$SB/etc/zerotier.conf" \
         STUB_IMG_BUILD_ID="${STUB_IMG_BUILD_ID:-}" \
         HISTORY_FILE="$SB/etc/sysupgrade.history" \
         STUB_UPGRADE="${STUB_UPGRADE:-}" \
-        STUB_DL_FILE="${STUB_DL_FILE:-}" \
+        STUB_DL_FILE="${STUB_DL_FILE:-}" STUB_SELF_SCRIPT="${STUB_SELF_SCRIPT:-}" \
         STUB_FLASHCP_FAIL="${STUB_FLASHCP_FAIL:-0}" \
         STUB_FLASHCP_FAIL_DEV="${STUB_FLASHCP_FAIL_DEV:-}" \
         STUB_REMOUNT_RC="${STUB_REMOUNT_RC:-0}" \
@@ -618,6 +700,8 @@ run() {
         STUB_ISIZE="${STUB_ISIZE:-}" \
         STUB_RANGE_IGNORED="${STUB_RANGE_IGNORED:-}" \
         STUB_SPLIT_PUBLISHED="${STUB_SPLIT_PUBLISHED:-}" \
+        STUB_SETENV_LIE="${STUB_SETENV_LIE:-}" \
+        STUB_BIND_RC="${STUB_BIND_RC:-0}" \
         UNPACK_RESERVE_KB="${UNPACK_RESERVE_KB:-512}" \
         STUB_MEM_AFTER_STOP="${STUB_MEM_AFTER_STOP:-}" STUB_MEMINFO="$SB/proc/meminfo" \
         STUB_LOCK="$SB/tmp/sysupgrade.lock" \
@@ -628,7 +712,7 @@ run() {
         UBI_SYS="$SB/sys/class/ubi" INITTAB="$SB/etc/inittab" handoff_wait=0 \
         FOLLOW_LOG="${FOLLOW_LOG:-}" STUB_UBI_SLOW="${STUB_UBI_SLOW:-}" \
         ${RUN_ENV:-} \
-        sh "$SB/sysupgrade" "$@" 2>&1)
+        sh "${SCRIPT:-$SB/sysupgrade}" "$@" 2>&1)
     RC=$?
 }
 flashed()      { grep -q "flashcp .*$1" "$SB/tmp/flash.log"; }
@@ -648,13 +732,18 @@ at() { printf '%s\n' "$OUT" | grep -n -- "$1" | head -1 | cut -d: -f1; }
 reset_env() {
     unset STUB_MOUNT STUB_VENDOR STUB_SOC STUB_IMG_SOC STUB_IMG_VERSION MOUNT_WAIT
     unset STUB_UPGRADE STUB_IMG_PLATFORM STUB_IMG_BUILD_ID STUB_DL_FILE
-    rm -f "$SB/etc/sysupgrade.history"
+    unset STUB_IMG_MODULES STUB_IMG_ZEROTIER
+    rm -f "$SB/etc/sysupgrade.history" "$SB/proc/net/route" "$SB/etc/zerotier.conf"
     set_platform ssc338q_lite
-    unset STUB_FLASHCP_FAIL STUB_FLASHCP_FAIL_DEV STUB_PIVOT_RC STUB_REMOUNT_RC STUB_CURL_RC
+    unset STUB_FLASHCP_FAIL STUB_FLASHCP_FAIL_DEV STUB_PIVOT_RC STUB_REMOUNT_RC STUB_CURL_RC STUB_SELF_SCRIPT
+    rm -f "$SB/tmp/self-fetches"
+    unset STUB_BIND_RC
+    rm -f "$SB"/tmp/inittab.handoff*
     unset STUB_DL_BYTES STUB_ISIZE STUB_RANGE_IGNORED UNPACK_RESERVE_KB FLASH_RAM_FLOOR_KB
     unset STUB_MEM_AFTER_STOP STUB_MAJESTIC_PID STUB_STOP_FAILS WDOG WDOG_PROC
     unset STUB_VIGILD_PID STUB_VIGIL_STOP_FAILS
     unset STUB_PREPARE STUB_ABORT STUB_UMOUNT_BUSY STUB_UMOUNT_HIDES RUN_ENV FOLLOW_LOG STUB_UBI_SLOW
+    unset STUB_SETENV_LIE; rm -f "$SB/tmp/env.bootargs" "$SB/tmp/env.mtdparts"
     rm -rf "$SB/sys"
     printf '::sysinit:/etc/init.d/rcS\n::shutdown:/bin/umount -a -f\n::restart:/sbin/init\n' > "$SB/etc/inittab"
     echo 540 > "$SB/proc/min_free_kbytes"
@@ -719,6 +808,30 @@ if [ "$RC" -ne 0 ] && nothing_wrote; then
 else
     bad "wrong SoC -> expected refusal with no write, rc=$RC log='$(cat "$SB/tmp/flash.log")'"
 fi
+
+# A SoC model with a hyphen of its own: nt98332-a64 (AArch64) beside the
+# AArch32 nt98332. A rootfs is read by its BUILD_PLATFORM and hostname
+# together, so a 64-bit one is "nt98332-a64" on either camera: each takes
+# its own and refuses the other's, nothing written. One whose hostname and
+# BUILD_PLATFORM disagree is not taken for the camera's model, either way.
+for case in "nt98332-a64 nt98332-a64 nt98332-a64 0" "nt98332 nt98332-a64 nt98332-a64 1" \
+    "nt98332-a64 nt98332 nt98332 1" "nt98332-a64 nt98332-a64 nt98332 1" \
+    "nt98332 nt98332 nt98332-a64 1"; do
+    set -- $case
+    reset_env
+    set_platform "$1_lite"
+    STUB_SOC=$1; STUB_VENDOR=novatek
+    STUB_IMG_SOC=$2; STUB_IMG_PLATFORM="$3_lite"
+    run -z --rootfs="$R"
+    if [ "$4" = 0 ] && [ "$RC" -eq 0 ] && flashed /dev/mtd3; then
+        ok "rootfs-only: an $1 camera takes the $2 rootfs ($3_lite)"
+    elif [ "$4" = 1 ] && [ "$RC" -ne 0 ] && nothing_wrote &&
+        printf '%s' "$OUT" | grep -qF "Wrong SoC!"; then
+        ok "rootfs-only: an $1 camera refuses the $2 rootfs ($3_lite), nothing written"
+    else
+        bad "rootfs-only, $1 camera, $2 rootfs ($3_lite): rc=$RC log='$(cat "$SB/tmp/flash.log")'"
+    fi
+done
 
 # --- unmountable rootfs ----------------------------------------------------
 # Not a defect in the image: the RUNNING kernel lacks the decompressor the NEW
@@ -1281,6 +1394,116 @@ printf '%s' "$OUT" | grep -q -- "--force_soc" \
 grep -q "losetup -d" "$SB/tmp/flash.log" \
     && ok "...after releasing the candidate's loop device" \
     || bad "platform refusal left the loop device attached, log='$(cat "$SB/tmp/flash.log")'"
+
+# --- #2994: a camera on Wi-Fi must not take an image without its driver
+#
+# The generic AK3918AV100 images carry no Wi-Fi driver: each camera's comes
+# with its device profile in OpenIPC/builder. A camera reached over Wi-Fi and
+# upgraded onto one would come up with no network. The camera's default route
+# says which interface it is reached through, sysfs which module drives it.
+# set_wifi <dev> <module> [wired]: the default route through <dev>, a radio
+# driven by <module> unless "wired".
+set_wifi() {
+    local n="$SB/sys/class/net/$1"
+    mkdir -p "$n/device/driver" "$SB/sys/module/$2" "$SB/proc/net"
+    [ "${3:-}" = wired ] || mkdir -p "$n/wireless"
+    ln -sfn "$SB/sys/module/$2" "$n/device/driver/module"
+    printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n%s\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n' \
+        "$1" > "$SB/proc/net/route"
+}
+
+reset_env
+set_wifi wlan0 8188fu
+STUB_IMG_MODULES="mt7601u.ko"
+run -z --rootfs="$R"
+if [ "$RC" -ne 0 ] && nothing_wrote && printf '%s' "$OUT" | grep -q "No Wi-Fi driver"; then
+    ok "on Wi-Fi + image without its driver -> refused, nothing written"
+else
+    bad "on Wi-Fi + image without its driver -> expected refusal, rc=$RC out='$OUT'"
+fi
+printf '%s' "$OUT" | grep -q -- "--force_soc" \
+    && ok "...and names the option that overrides it" \
+    || bad "Wi-Fi driver refusal should advise --force_soc, out='$OUT'"
+grep -q "losetup -d" "$SB/tmp/flash.log" \
+    && ok "...after releasing the candidate's loop device" \
+    || bad "Wi-Fi driver refusal left the loop device attached, log='$(cat "$SB/tmp/flash.log")'"
+
+reset_env
+set_wifi wlan0 8188fu
+STUB_IMG_MODULES="mt7601u.ko"
+run -z -f --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3 && printf '%s' "$OUT" | grep -q "Skip Wi-Fi driver validation"; then
+    ok "on Wi-Fi + image without its driver + -f -> flashed, and says so"
+else
+    bad "on Wi-Fi + image without its driver + -f -> expected to flash, rc=$RC out='$OUT'"
+fi
+
+# A module is named after its file, - and _ alike, and may be compressed.
+reset_env
+set_wifi wlan0 atbm603x_comb
+STUB_IMG_MODULES="mt7601u.ko atbm603x-comb.ko.xz"
+run -z --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3 && printf '%s' "$OUT" | grep -q "Wi-Fi driver OK (atbm603x_comb)"; then
+    ok "on Wi-Fi + image carrying its driver -> flashed"
+else
+    bad "on Wi-Fi + image carrying its driver -> expected to flash, rc=$RC out='$OUT'"
+fi
+
+# ZeroTier the same way: a camera with it on may be reached through it alone.
+reset_env
+echo enabled=true > "$SB/etc/zerotier.conf"
+run -z --rootfs="$R"
+if [ "$RC" -ne 0 ] && nothing_wrote && printf '%s' "$OUT" | grep -q "No ZeroTier"; then
+    ok "ZeroTier on + image without zerotier-one -> refused, nothing written"
+else
+    bad "ZeroTier on + image without it -> expected refusal, rc=$RC out='$OUT'"
+fi
+reset_env
+echo enabled=true > "$SB/etc/zerotier.conf"
+run -z -f --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3 && printf '%s' "$OUT" | grep -q "Skip ZeroTier validation"; then
+    ok "ZeroTier on + image without it + -f -> flashed, and says so"
+else
+    bad "ZeroTier on + image without it + -f -> expected to flash, rc=$RC out='$OUT'"
+fi
+reset_env
+echo enabled=true > "$SB/etc/zerotier.conf"
+STUB_IMG_ZEROTIER=1
+run -z --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3 && printf '%s' "$OUT" | grep -q "ZeroTier OK"; then
+    ok "ZeroTier on + image carrying it -> flashed"
+else
+    bad "ZeroTier on + image carrying it -> expected to flash, rc=$RC out='$OUT'"
+fi
+reset_env
+echo enabled=false > "$SB/etc/zerotier.conf"
+run -z --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3 && ! printf '%s' "$OUT" | grep -q "ZeroTier"; then
+    ok "ZeroTier off + image without it -> flashed, nothing said"
+else
+    bad "ZeroTier off -> expected to flash quietly, rc=$RC out='$OUT'"
+fi
+
+# On a cable the radio's driver is not what keeps the camera reachable.
+reset_env
+set_wifi eth0 ak_eth wired
+STUB_IMG_MODULES="none"
+run -z --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3; then
+    ok "on a cable + image with no Wi-Fi driver -> flashed"
+else
+    bad "on a cable + image with no Wi-Fi driver -> expected to flash, rc=$RC out='$OUT'"
+fi
+
+# An image with no /lib/modules says nothing about drivers: not judged.
+reset_env
+set_wifi wlan0 8188fu
+run -z --rootfs="$R"
+if [ "$RC" -eq 0 ] && flashed /dev/mtd3; then
+    ok "on Wi-Fi + image with no /lib/modules -> flashed, not judged"
+else
+    bad "on Wi-Fi + image with no /lib/modules -> expected to flash, rc=$RC out='$OUT'"
+fi
 
 # An image from before BUILD_PLATFORM was stamped (1.0.51) has nothing to
 # compare, and passes as it always did.
@@ -1999,17 +2222,63 @@ else
     bad "NOR rootfs write -> expected the hand-off, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
 fi
 
-# An image whose inittab has no ::restart: cannot hand off. That is no reason to
-# refuse on NOR -- it is written as it always was, from a plain RAM root.
+# An image whose inittab has no ::restart: -- every image from before the entry
+# shipped -- used to be written from a plain RAM root with PID 1 still running
+# from the flash. A fixed-slot camera moving to the split layout rewrites that
+# flash whole, and init faulting on it rebooted the camera half-written
+# (hi3518ev200 twin, "Attempted to kill init! exitcode=0x00000007"). The
+# running init is taught the entry for this boot -- a copy bound over the file,
+# then SIGHUP -- and handed off like any other, before anything is written.
 reset_env
 STUB_PIVOT_RC=0
 printf '::sysinit:/etc/init.d/rcS\n::shutdown:/bin/umount -a -f\n' > "$SB/etc/inittab"
 run -z --kernel="$K" --rootfs="$R"
-if ! nor_handed_off && grep -q "pivot_root" "$SB/tmp/flash.log" && [ ! -e "$SB/ram/sbin/init" ]; then
-    ok "NOR without ::restart: still moves into a plain RAM root, not refused"
+bline=$(grep -n "^mount bind .*inittab" "$SB/tmp/flash.log" | head -1 | cut -d: -f1)
+hline=$(grep -n "^kill -HUP 1" "$SB/tmp/flash.log" | head -1 | cut -d: -f1)
+qline=$(grep -n "^kill -QUIT 1" "$SB/tmp/flash.log" | head -1 | cut -d: -f1)
+if [ -n "$bline" ] && [ -n "$hline" ] && [ -n "$qline" ] &&
+    [ "$bline" -lt "$hline" ] && [ "$hline" -lt "$qline" ] && nothing_wrote &&
+    grep -q '::restart:/sbin/init' "$SB/etc/inittab" && [ -x "$SB/ram/sbin/init" ]; then
+    ok "NOR without ::restart: teaches init the entry, then hands PID 1 off before any write"
 else
-    bad "NOR without ::restart: -> expected the plain pivot, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+    bad "NOR without ::restart: -> expected bind, HUP, then the hand-off, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
 fi
+taught=$(ls "$SB"/tmp/inittab.handoff.* 2>/dev/null | head -1)
+[ -n "$taught" ] && grep -q '^::restart:/sbin/init$' "$taught" &&
+    grep -q '^::shutdown:/bin/umount -a -f$' "$taught" \
+    && ok "...from a copy in /tmp carrying the image's own entries and the new one" \
+    || bad "the taught copy must be the image's inittab plus ::restart:, got '$(cat "$taught" 2>&1)'"
+
+# Root writes that copy, so its name is mktemp's: a link planted at a fixed
+# name must not aim the write at the file it points to.
+reset_env
+STUB_PIVOT_RC=0
+printf '::sysinit:/etc/init.d/rcS\n' > "$SB/etc/inittab"
+printf 'root:x:0:0::/root:/bin/sh\n' > "$SB/victim"
+ln -s "$SB/victim" "$SB/tmp/inittab.handoff"
+run -z --kernel="$K" --rootfs="$R"
+if [ "$(cat "$SB/victim")" = "root:x:0:0::/root:/bin/sh" ] &&
+    grep -q "^kill -QUIT 1" "$SB/tmp/flash.log"; then
+    ok "a link planted at the old fixed name is not written through"
+else
+    bad "planted link -> victim='$(cat "$SB/victim")' log='$(cat "$SB/tmp/flash.log")'"
+fi
+rm -f "$SB/victim" "$SB/tmp/inittab.handoff"
+
+# An init that cannot be taught -- the bind refused -- is written as it always
+# was, from a plain RAM root, and init is never signalled.
+reset_env
+STUB_PIVOT_RC=0
+STUB_BIND_RC=1
+printf '::sysinit:/etc/init.d/rcS\n::shutdown:/bin/umount -a -f\n' > "$SB/etc/inittab"
+run -z --kernel="$K" --rootfs="$R"
+if ! nor_handed_off && ! grep -q "^kill -HUP" "$SB/tmp/flash.log" &&
+    grep -q "pivot_root" "$SB/tmp/flash.log" && [ ! -e "$SB/ram/sbin/init" ]; then
+    ok "NOR without ::restart: and a refused bind still moves into a plain RAM root"
+else
+    bad "NOR refused bind -> expected the plain pivot and no HUP, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+STUB_BIND_RC=0
 
 # Neither does an image the hand-off would take with the old root: an SD card
 # goes behind /mnt and init's exec would leave it there.
@@ -2135,6 +2404,15 @@ printf '%s\n' "$OUT" | grep -q -- '--insecure' \
     || bad "the certificate message must mention --insecure"
 
 reset_env
+STUB_CURL_RC=60
+run -z --list-builds
+if [ "$RC" -ne 0 ] && printf '%s\n' "$OUT" | grep -q 'Certificate verification failed'; then
+    ok "a certificate failure during --list-builds names the cause"
+else
+    bad "--list-builds certificate failure -> expected an abort naming the certificate, rc=$RC out='$OUT'"
+fi
+
+reset_env
 STUB_CURL_RC=77          # curl: the CA bundle cannot be read
 run -z -r
 if [ "$RC" -ne 0 ] && nothing_wrote && printf '%s\n' "$OUT" | grep -q 'CA bundle'; then
@@ -2175,6 +2453,93 @@ fi
     && bad "the stale script survived the failed fetch and will be seen by the next run" \
     || ok "...and the leftover is gone"
 rm -f "$SB/tmp/sysupgrade"
+
+# ...but the copy this run is executing is not a leftover. The previous run
+# fetched it and exec'd it, and the second self-update pass that follows used
+# to remove it before its own fetch. When that fetch failed too, enter_ramfs
+# had no script left to copy into the RAM root, gave up the pivot, and the run
+# flashed in place: on a fixed-slot camera moving to the split layout, the
+# whole firmware written under the processes paging from it (hi3518ev200 twin,
+# 2026-11-25). The pivot_root stub records the attempt, which is only made once
+# the script has been staged.
+#
+# An online run, as only those self-update: the re-fetch hands back nothing (the
+# stub writes no .part), and the images come from the download stub.
+reset_env
+make_archive "$K" "$R"
+mkdir -p "$SB/keep" && mv "$SB/tmp/fw.tgz" "$SB/keep/dl.tgz"
+cp "$SB/sysupgrade" "$SB/tmp/sysupgrade"
+STUB_DL_FILE="$SB/keep/dl.tgz"
+SCRIPT="$SB/tmp/sysupgrade" run -k -r
+rm -rf "$SB/keep"
+if printf '%s\n' "$OUT" | grep -q 'Version checking failed' &&
+   [ -e "$SB/tmp/sysupgrade" ] && grep -q "pivot_root" "$SB/tmp/flash.log"; then
+    ok "a run started as /tmp/sysupgrade keeps itself through a failed re-fetch and still pivots"
+else
+    bad "the running /tmp/sysupgrade was removed or the pivot was not attempted, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+rm -f "$SB/tmp/sysupgrade"
+
+# --- self-update on the archive route and from the WebUI -------------------
+# The WebUI's upload and vigil's upgrade are --archive runs, and most cameras
+# are upgraded through them: a script there that cannot do the job has to be
+# replaceable from there. A newer master is run with the same arguments; an
+# older one is not; with no default route nothing is fetched at all.
+SELF_NEW="$SB/self-new.sh"
+printf '#!/bin/sh\nscr_version=99.0.0\necho "NEW SCRIPT RAN: $*"\nexit 0\n' > "$SELF_NEW"
+SELF_OLD="$SB/self-old.sh"
+printf '#!/bin/sh\nscr_version=0.0.1\necho "OLD SCRIPT RAN"\nexit 0\n' > "$SELF_OLD"
+
+reset_env
+make_archive "$K" "$R"
+STUB_SELF_SCRIPT="$SELF_NEW"
+run --archive="$SB/tmp/fw.tgz"
+if printf '%s\n' "$OUT" | grep -q 'Offline operations' && [ ! -s "$SB/tmp/self-fetches" ] &&
+    ! printf '%s\n' "$OUT" | grep -q 'NEW SCRIPT RAN'; then
+    ok "an archive run with no default route is offline at once: nothing fetched"
+else
+    bad "archive run without a route, out='$OUT'"
+fi
+rm -f "$SB/tmp/sysupgrade"
+
+reset_env
+set_wifi eth0 r8152 wired
+make_archive "$K" "$R"
+STUB_SELF_SCRIPT="$SELF_NEW"
+run --web --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ -s "$SB/tmp/self-fetches" ] &&
+    printf '%s\n' "$OUT" | grep -qxF "NEW SCRIPT RAN: --web --archive=$SB/tmp/fw.tgz" &&
+    nothing_wrote; then
+    ok "a WebUI archive run with a route runs a newer master, with the same arguments"
+else
+    bad "WebUI archive self-update, rc=$RC out='$OUT'"
+fi
+rm -f "$SB/tmp/sysupgrade"
+
+reset_env
+set_wifi eth0 r8152 wired
+make_archive "$K" "$R"
+STUB_SELF_SCRIPT="$SELF_OLD"
+run --archive="$SB/tmp/fw.tgz"
+if [ -s "$SB/tmp/self-fetches" ] && printf '%s\n' "$OUT" | grep -q 'No newer version (0.0.1 on master)' &&
+    ! printf '%s\n' "$OUT" | grep -q 'OLD SCRIPT RAN' && [ ! -e "$SB/tmp/sysupgrade" ]; then
+    ok "an older master is not run, and not left in /tmp"
+else
+    bad "older master, rc=$RC out='$OUT'"
+fi
+rm -f "$SB/tmp/sysupgrade"
+
+# --web online (-k -r): #2190 returned before the fetch, for a master that did
+# not know --web yet. Every newer one does.
+reset_env
+STUB_SELF_SCRIPT="$SELF_NEW"
+run --web -k -r
+if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qxF "NEW SCRIPT RAN: --web -k -r"; then
+    ok "a WebUI online run self-updates too"
+else
+    bad "WebUI online self-update, rc=$RC out='$OUT'"
+fi
+rm -f "$SB/tmp/sysupgrade" "$SELF_NEW" "$SELF_OLD"
 
 # --- aborting on a recovery file left on the SD card ------------------------
 # check_sdcard runs AFTER create_lock and free_resources, so how it leaves is
@@ -2444,6 +2809,23 @@ else
 fi
 rm -f "$SB/tmp/sysupgrade.lock"
 
+# The mutex around the takeover names its owner too: one left by a run killed
+# between taking it and letting it go is taken over, not a refusal of every
+# later run until a reboot.
+reset_env
+sh -c 'exit 0' & dead=$!; wait $dead
+ln -s "$dead" "$SB/tmp/sysupgrade.lock.m"
+OUT=$(cd "$SB" && env PATH="$SB/bin:$PATH" HASERLVER=1 \
+    FLASH_LOG="$SB/tmp/flash.log" abort_wait=0 SDMOUNTS="$SDMOUNTS" \
+    sh "$SB/sysupgrade" -z --kernel="$K" --rootfs="$R" 2>&1)
+RC=$?
+if [ "$RC" -eq 0 ] && [ ! -L "$SB/tmp/sysupgrade.lock.m" ]; then
+    ok "a lock mutex whose owner is gone is taken over, and let go"
+else
+    bad "stale lock mutex, rc=$RC out='$(printf '%s' "$OUT" | tail -3)'"
+fi
+rm -f "$SB/tmp/sysupgrade.lock" "$SB/tmp/sysupgrade.lock.m"
+
 # ---------------------------------------------------------------------------
 echo
 echo "=== Part 1f: a refused write is not a completed one (issue #2426) ==="
@@ -2661,6 +3043,162 @@ if [ -n "$u" ] && [ -n "$k" ] && [ -n "$r" ] && [ "$u" -lt "$k" ] && [ "$k" -lt 
     ok "stage 2 (ubiblock): old root released, uImage then squashfs written"
 else
     bad "stage 2 ubiblock order ${u:-none}/${k:-none}/${r:-none} log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+
+# --- ubiblock: an image that outgrows the rootfs volume grows it (the
+# volumes are SigmaStar NAND's -- kernel, rootfs, rootfs_data, and `other`,
+# which nothing uses -- though its U-Boot boots them through gluebi, below). A
+# 2-LEB volume and a 400000-byte image, which needs 4 LEBs, or 37 with the
+# 4 MiB headroom.
+UB2="_ramfs_phase=1 _handoff=1 ubi_layout=ubiblock kernel_device=/dev/ubi0_0 ubi_rootfs_dev=/dev/ubi0_1 ubi_data_dev=/dev/ubi0_2 update_rootfs=1 rootfs_file=$US model=ssc338q skip_soc=1 skip_ver=1 root_on_flash=1 ram_root_shipped=1"
+LEB=126976
+ub_grow() {   # ub_grow <free LEBs> <other LEBs> <image bytes>
+    reset_env; UBI_FREE=$1 UBI_OTHER=$2 ubi_setup ubiblock
+    UBI_FREE=$1 UBI_OTHER=$2 set_ubi 2 "kernel rootfs rootfs_data other"
+    make_squashfs "$US" "$3"
+    RUN_ENV="$UB2 rootfs_file=$US"
+    run
+}
+ub_grow 40 2 400000
+g=$(logged_at "ubirsvol /dev/ubi0 -n 1 -s $((37 * LEB))$"); w=$(logged_at "ubiupdatevol /dev/ubi0_1 $US")
+if [ -n "$g" ] && [ -n "$w" ] && [ "$g" -lt "$w" ] && ! grep -q "ubirsvol /dev/ubi0 -n 3 " "$SB/tmp/flash.log" && rebooted; then
+    ok "ubiblock: a rootfs past its volume grows it from free LEBs, with the headroom, then is written"
+else
+    bad "ubiblock grow from free LEBs: ${g:-none}/${w:-none} log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+ub_grow 0 100 400000
+o=$(logged_at "ubirsvol /dev/ubi0 -n 3 -s $((65 * LEB))$"); g=$(logged_at "ubirsvol /dev/ubi0 -n 1 -s $((37 * LEB))$"); w=$(logged_at "ubiupdatevol /dev/ubi0_1 $US")
+if [ -n "$o" ] && [ -n "$g" ] && [ -n "$w" ] && [ "$o" -lt "$g" ] && [ "$g" -lt "$w" ] &&
+    ! grep -q "ubirsvol .*rootfs_data\|ubirmvol" "$SB/tmp/flash.log" && rebooted; then
+    ok "ubiblock: with no free LEBs the rootfs takes them from \"other\", never from rootfs_data"
+else
+    bad "ubiblock grow from other: ${o:-none}/${g:-none}/${w:-none} log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+ub_grow 0 3 400000
+if grep -q "ubirsvol /dev/ubi0 -n 3 -s $LEB$" "$SB/tmp/flash.log" &&
+    grep -q "ubirsvol /dev/ubi0 -n 1 -s $((4 * LEB))$" "$SB/tmp/flash.log" && ubi_wrote "/dev/ubi0_1 $US"; then
+    ok "ubiblock: without room for the headroom the volume is sized to the image, \"other\" kept at one LEB"
+else
+    bad "ubiblock tight grow, log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+ub_grow 40 2 8192
+if ! grep -q ubirsvol "$SB/tmp/flash.log" && ubi_wrote "/dev/ubi0_1 $US"; then
+    ok "ubiblock: an image that fits its volume leaves the volumes as they are"
+else
+    bad "ubiblock fitting image resized something, log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+# Past everything the device can give it: refused before the hand-off.
+reset_env; UBI_OTHER=3 ubi_setup ubiblock
+UBI_OTHER=3 set_ubi 2 "kernel rootfs rootfs_data other"
+make_squashfs "$US" 700000
+STUB_PIVOT_RC=0
+run -z --rootfs="$US"
+if [ "$RC" -ne 0 ] && nothing_ubi && ! handed_off && ! grep -q ubirsvol "$SB/tmp/flash.log" &&
+    printf '%s' "$OUT" | grep -q "does not fit"; then
+    ok "ubiblock: a rootfs past the device's room is refused before anything happens"
+else
+    bad "ubiblock oversize refusal, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+
+# --- gluebi: the SigmaStar NAND images as their U-Boot boots them, the root
+# the rootfs volume's gluebi mtd (root=/dev/mtdblock5), so sysupgrade knows no
+# UBI layout and writes the mtd. An image past it grows the volume first,
+# which takes the hand-off: UBI resizes it only once the root is let go of.
+CMDLINE_GLUEBI='console=ttyS0,115200 panic=20 root=/dev/mtdblock5 init=/init ubi.mtd=ubi mtdparts=nand0:1024k(boot0),1024k(boot1),256k(env),-(ubi)'
+gluebi_setup() {   # gluebi_setup <free LEBs> <other LEBs>
+    reset_env; ubi_setup ubiblock
+    UBI_FREE=$1 UBI_OTHER=$2 set_ubi 2 "kernel rootfs rootfs_data other"
+    set_mtd <<EOF2
+dev:    size   erasesize  name
+mtd0: 00100000 00020000 "boot0"
+mtd1: 00100000 00020000 "boot1"
+mtd2: 00040000 00020000 "env"
+mtd3: 07dc0000 00020000 "ubi"
+mtd4: 0003e000 0001f000 "kernel"
+mtd5: 0003e000 0001f000 "rootfs"
+mtd6: 0003e000 0001f000 "rootfs_data"
+mtd7: 0003e000 0001f000 "other"
+EOF2
+    rm -rf "$SB/sys/class/mtd"
+    for i in 4 5 6 7; do mkdir -p "$SB/sys/class/mtd/mtd$i"; echo ubi > "$SB/sys/class/mtd/mtd$i/type"; done
+    set_cmdline "$CMDLINE_GLUEBI"
+}
+gluebi_setup 0 100
+make_squashfs "$US" 400000
+STUB_PIVOT_RC=0
+RUN_ENV="MTD_SYS=$SB/sys/class/mtd" run -z --rootfs="$US"
+if handed_off && ! grep -qE "ubirsvol|flashcp|ubiupdatevol" "$SB/tmp/flash.log"; then
+    ok "gluebi: a rootfs past its volume takes the hand-off before anything is written"
+else
+    bad "gluebi: expected the hand-off, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+# The volume is found before /proc and /sys move under the RAM root; after the
+# move the read of /proc/mtd failed on every hand-off and nothing was carried.
+gluebi_setup 0 100
+make_squashfs "$US" 400000
+STUB_PIVOT_RC=0
+RUN_ENV="MTD_SYS=$SB/sys/class/mtd STUB_MOVE_HIDES_PROC=1" run -z --rootfs="$US"
+if handed_off && grep -q "rootfs_gluebi_vol=./dev/ubi0_1" "$SB/ram/sysupgrade.env" &&
+    ! printf '%s' "$OUT" | grep -q "proc/mtd"; then
+    ok "gluebi: the rootfs volume is found before /proc moves, and carried into the RAM phase"
+else
+    bad "gluebi: rootfs_gluebi_vol not carried env='$(grep gluebi "$SB/ram/sysupgrade.env" 2>&1)' out='$OUT'"
+fi
+mv "$SB/proc/mtd.moved" "$SB/proc/mtd" 2>/dev/null
+gluebi_setup 0 100
+make_squashfs "$US" 400000
+RUN_ENV="MTD_SYS=$SB/sys/class/mtd _ramfs_phase=1 _handoff=1 update_rootfs=1 rootfs_file=$US model=ssc338q skip_soc=1 skip_ver=1 root_on_flash=1 ram_root_shipped=1"
+run
+u=$(logged_at "umount -l /mnt"); o=$(logged_at "ubirsvol /dev/ubi0 -n 3 -s $((65 * LEB))$")
+g=$(logged_at "ubirsvol /dev/ubi0 -n 1 -s $((37 * LEB))$"); w=$(logged_at "flashcp .*$US /dev/mtd5")
+if [ -n "$u" ] && [ -n "$o" ] && [ -n "$g" ] && [ -n "$w" ] && [ "$u" -lt "$o" ] && [ "$o" -lt "$g" ] &&
+    [ "$g" -lt "$w" ] && rebooted; then
+    ok "gluebi stage 2: old root released, \"other\" shrunk, rootfs grown, then the mtd written"
+else
+    bad "gluebi stage 2 ${u:-none}/${o:-none}/${g:-none}/${w:-none} log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+gluebi_setup 0 100
+make_squashfs "$US" 8192
+STUB_PIVOT_RC=1
+RUN_ENV="MTD_SYS=$SB/sys/class/mtd" run -z --rootfs="$US"
+if [ "$RC" -eq 0 ] && flashed "/dev/mtd5" && ! handed_off && ! grep -q ubirsvol "$SB/tmp/flash.log"; then
+    ok "gluebi: an image that fits writes the mtd as it always did, no hand-off, no resize"
+else
+    bad "gluebi fitting image, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+
+# Two UBI devices with a "rootfs" volume: gluebi does not say which one the
+# root is, so nothing is grown and the image is refused as it was before.
+gluebi_setup 0 100
+for v in 0 1; do
+    d="$SB/sys/class/ubi/ubi1_$v"; mkdir -p "$d"
+    echo $([ $v = 0 ] && echo rootfs || echo other) > "$d/name"
+    echo 200 > "$d/reserved_ebs"; echo $LEB > "$d/usable_eb_size"
+done
+make_squashfs "$US" 400000
+STUB_PIVOT_RC=0
+RUN_ENV="MTD_SYS=$SB/sys/class/mtd" run -z --rootfs="$US"
+if [ "$RC" -ne 0 ] && ! handed_off && ! grep -qE "ubirsvol|flashcp" "$SB/tmp/flash.log" &&
+    printf '%s' "$OUT" | grep -q "does not fit"; then
+    ok "gluebi: a rootfs volume on two UBI devices is grown on neither; refused, nothing written"
+else
+    bad "gluebi two devices, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+rm -rf "$SB/sys/class/ubi/ubi1_0" "$SB/sys/class/ubi/ubi1_1"
+# An image without ::restart: whose gluebi rootfs must grow: init is taught
+# the entry, as on NOR, and hands off before anything is written.
+gluebi_setup 0 100
+printf '::sysinit:/etc/init.d/rcS\n::shutdown:/bin/umount -a -f\n' > "$SB/etc/inittab"
+make_squashfs "$US" 400000
+STUB_PIVOT_RC=0
+RUN_ENV="MTD_SYS=$SB/sys/class/mtd" run -z --rootfs="$US"
+bline=$(grep -n "^mount bind .*inittab" "$SB/tmp/flash.log" | head -1 | cut -d: -f1)
+qline=$(grep -n "^kill -QUIT 1" "$SB/tmp/flash.log" | head -1 | cut -d: -f1)
+if [ -n "$bline" ] && [ -n "$qline" ] && [ "$bline" -lt "$qline" ] && handed_off &&
+    ! grep -qE "ubirsvol|flashcp" "$SB/tmp/flash.log"; then
+    ok "gluebi without ::restart: teaches init the entry, then hands off before any write"
+else
+    bad "gluebi without ::restart:, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
 fi
 
 # A hand-off lets go of the old root -- an SD card behind it included -- before
@@ -2938,15 +3476,38 @@ reset_env; ubi_setup ubifs
 RUN_ENV="$S2 update_rootfs=1 rootfs_file=$UFS"
 run
 u=$(logged_at "umount -l /mnt"); bk=$(logged_at "mount ubifs ro"); rm=$(logged_at "ubirmvol /dev/ubi0 -N rootfs_data")
-rs=$(logged_at "ubirsvol /dev/ubi0 -n 0 -s $(stat -c %s "$UFS")"); w=$(logged_at "ubiupdatevol /dev/ubi0_0 $UFS")
+rs=$(logged_at "ubirsvol /dev/ubi0 -n 0 -s $(( $(stat -c %s "$UFS") + 4194304 ))$"); w=$(logged_at "ubiupdatevol /dev/ubi0_0 $UFS")
 mk=$(logged_at "ubimkvol /dev/ubi0 -N rootfs_data -m"); rs2=$(logged_at "mount ubifs rw"); b=$(logged_at "^reboot")
 if [ -n "$u" ] && [ -n "$bk" ] && [ -n "$rm" ] && [ -n "$rs" ] && [ -n "$w" ] && [ -n "$mk" ] && [ -n "$rs2" ] && [ -n "$b" ] &&
     [ "$u" -lt "$bk" ] && [ "$bk" -lt "$rm" ] && [ "$rm" -lt "$rs" ] && [ "$rs" -lt "$w" ] && [ "$w" -lt "$mk" ] &&
     [ "$mk" -lt "$rs2" ] && [ "$rs2" -lt "$b" ] && [ -f "$SB/tmp/overlay.old/etc/marker" ] &&
     printf '%s' "$OUT" | grep -q "Settings carried over"; then
-    ok "stage 2: settings copied, volumes resized to the image, settings restored, then reboot"
+    ok "stage 2: settings copied, rootfs resized to the image plus 4 MiB headroom, settings restored, then reboot"
 else
     bad "stage 2 order release/copy/rmvol/rsvol/write/mkvol/restore/reboot = ${u:-none}/${bk:-none}/${rm:-none}/${rs:-none}/${w:-none}/${mk:-none}/${rs2:-none}/${b:-none} log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+
+# The headroom only where the device has it: 2 rootfs LEBs + 26 overlay LEBs
+# leave 4 above the overlay's floor, room for the image but not 4 MiB more, so
+# the volume is sized to the image alone and the settings still come back.
+reset_env; ubi_setup ubifs
+set_ubi 2 "rootfs rootfs_data" 26
+RUN_ENV="$S2 update_rootfs=1 rootfs_file=$UFS"
+run
+if grep -q "ubirsvol /dev/ubi0 -n 0 -s $(stat -c %s "$UFS")$" "$SB/tmp/flash.log" && ubi_wrote "/dev/ubi0_0 $UFS" &&
+    printf '%s' "$OUT" | grep -q "Settings carried over"; then
+    ok "stage 2: a device without room for the headroom gets a rootfs volume sized to the image"
+else
+    bad "stage 2 tight device, log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+# Under -n nothing is carried, so the headroom is measured with no settings.
+reset_env; ubi_setup ubifs
+RUN_ENV="$S2 update_rootfs=1 rootfs_file=$UFS clear_overlay=1"
+run
+if grep -q "ubirsvol /dev/ubi0 -n 0 -s $(( $(stat -c %s "$UFS") + 4194304 ))$" "$SB/tmp/flash.log" && ubi_wrote "/dev/ubi0_0 $UFS"; then
+    ok "stage 2 under -n: the rootfs volume keeps the headroom too"
+else
+    bad "stage 2 -n headroom, log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
 fi
 
 # --- the rootfs write says how far it has got: busybox ubiupdatevol does not,
@@ -3065,6 +3626,35 @@ if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "no FIT kernel beside it name
     ok "ubifs: an archive whose FIT names no SoC is not taken on its file names"
 else
     bad "ubifs: archive without a witness must be refused, rc=$RC out='$OUT'"
+fi
+
+# --- a legacy uImage beside a UBIFS rootfs (e.g. openipc-novatek) vouches for its SoC
+reset_env; ubi_setup ubifs
+stage="$SB/stage"; rm -rf "$stage"; mkdir -p "$stage"
+make_uimage "$stage/uImage.gk7205v500" gk7205v500
+cp "$UFS" "$stage/"
+(cd "$stage" && for f in uImage.gk7205v500 rootfs.ubifs.gk7205v500; do
+    md5sum "$f" > "$f.md5sum"; done && tar cf - . | gzip > "$SB/tmp/fw.tgz")
+rm -f "$UFIT" "$UFS"
+run -z --archive="$SB/tmp/fw.tgz"
+if printf '%s' "$OUT" | grep -q "SoC from the uImage kernel beside it: gk7205v500" &&
+    printf '%s' "$OUT" | grep -q "SoC OK" && nothing_ubi; then
+    ok "ubifs: a legacy uImage naming this SoC vouches for the UBIFS rootfs in a local archive"
+else
+    bad "ubifs: uImage archive witness, rc=$RC out='$OUT'"
+fi
+reset_env; ubi_setup ubifs
+stage="$SB/stage"; rm -rf "$stage"; mkdir -p "$stage"
+make_uimage "$stage/uImage.gk7205v500" hi3516ev300
+cp "$UFS" "$stage/"
+(cd "$stage" && for f in uImage.gk7205v500 rootfs.ubifs.gk7205v500; do
+    md5sum "$f" > "$f.md5sum"; done && tar cf - . | gzip > "$SB/tmp/fw.tgz")
+rm -f "$UFIT" "$UFS"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "Wrong SoC" && nothing_ubi && ! rebooted; then
+    ok "ubifs: a legacy uImage for another SoC stops the run before anything is written"
+else
+    bad "ubifs: foreign uImage archive must be refused, rc=$RC out='$OUT'"
 fi
 
 # --- stage 2 writes nothing when the old root will not let go
@@ -3384,6 +3974,11 @@ set_split_mtd() {
         set -- u-boot:0:$((b - env)) env:$((b - env)):$env firmware:$b:$((chip - b)) \
             kernel:$b:0x1e0000 rootfs:$((b + 0x1e0000)):0x280000 \
             rootfs_data:$((b + 0x460000)):$((chip - b - 0x460000))
+    elif [ "$1" = vendor ]; then
+        # A vendor U-Boot's fixed slots: no "firmware" alias over them.
+        set -- boot:0:$((b - env)) env:$((b - env)):$env kernel:$b:0x200000 \
+            rootfs:$((b + 0x200000)):0x500000 \
+            rootfs_data:$((b + 0x700000)):$((chip - b - 0x700000))
     else
         set -- u-boot:0:$((b - env)) env:$((b - env)):$env kernel:$b:0x200000 \
             rootfs:$((b + 0x200000)):0x500000 firmware:$b:0x700000 \
@@ -3564,6 +4159,172 @@ else
     bad "fixed -> split, rc=$RC out='$OUT'"
 fi
 
+# A vendor U-Boot (the Xiongmai one on the HI3516D_N81820, #2385) passes the
+# fixed slots in bootargs with no "firmware" alias, and the split kernel then
+# mounts the old rootfs slot. The run rewrites that mtdparts before the flash.
+XM_ARGS='mem=${osmem} console=ttyAMA0,115200 panic=20 root=/dev/mtdblock3 rootfstype=squashfs init=/init mtdparts=hi_sfc:256k(boot),256k(env),2048k(kernel),5120k(rootfs),-(rootfs_data)'
+xm_env() {
+    split_env vendor 0x1000000 0x80000
+    # No firmware alias, so rootfs_data is mtdblock4 here.
+    printf 'tmpfs %s/tmp tmpfs rw 0 0\n/dev/mtdblock4 %s/overlay jffs2 rw 0 0\n' "$SB" "$SB" \
+        > "$SB/proc/mounts"
+    printf '%s\n' "${1:-$XM_ARGS}" > "$SB/tmp/env.bootargs"
+    printf 'ENVDATA' | dd of="$SB/dev/mtdblock1" conv=notrunc 2>/dev/null
+}
+XM_OVL=$((0x80000 + 70 * 65536))
+xm_env
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] &&
+    [ "$(cat "$SB/tmp/env.bootargs")" = 'mem=${osmem} console=ttyAMA0,115200 panic=20 root=/dev/mtdblock3 rootfstype=squashfs init=/init mtdparts=hi_sfc:256k(boot),256k(env),-(firmware)' ] &&
+    [ "$(flash_at 2 0x80000 0x80000 8)" = "$FW_HEAD" ] &&
+    blob_files 3 "$XM_OVL" 0x280000 | grep -q 'etc/marker'; then
+    ok "vendor fixed slots -> split: bootargs get one firmware partition, the image and settings land"
+else
+    bad "vendor -> split, rc=$RC env='$(cat "$SB/tmp/env.bootargs")' out='$OUT'"
+fi
+
+# A firmware alias long enough, but beside a rootfs_data of its own: the kernel
+# divides the alias and gives its slack a rootfs_data too, two of that name,
+# and /init mounts neither. Rewritten like slots without an alias.
+xm_env 'console=ttyAMA0,115200 mtdparts=hi_sfc:256k(boot),256k(env),2048k(kernel),5120k(rootfs),-(rootfs_data),7168k@0x80000(firmware)'
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] &&
+    [ "$(cat "$SB/tmp/env.bootargs")" = 'console=ttyAMA0,115200 mtdparts=hi_sfc:256k(boot),256k(env),-(firmware)' ]; then
+    ok "a firmware alias beside a rootfs_data of its own: rewritten to one firmware partition"
+else
+    bad "firmware alias beside rootfs_data, rc=$RC env='$(cat "$SB/tmp/env.bootargs")' out='$OUT'"
+fi
+
+# An alias with nothing beside it is the split layout already: left alone.
+xm_env 'console=ttyAMA0,115200 mtdparts=hi_sfc:256k(boot),256k(env),-(firmware)'
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && ! grep -q "fw_setenv bootargs" "$SB/tmp/flash.log"; then
+    ok "a command line with one firmware partition is left alone"
+else
+    bad "firmware partition alone, rc=$RC log='$(cat "$SB/tmp/flash.log")'"
+fi
+
+xm_env 'mem=32M console=ttyAMA0,115200 panic=20 rootfstype=squashfs init=/init'
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && ! grep -q "fw_setenv bootargs" "$SB/tmp/flash.log"; then
+    ok "bootargs with no mtdparts (the device tree's partitions) are left alone"
+else
+    bad "no mtdparts, rc=$RC log='$(cat "$SB/tmp/flash.log")'"
+fi
+
+# Saved bootargs with no mtdparts while the command line has fixed slots: a
+# U-Boot that composes the command line in bootcmd, which this cannot rewrite.
+# The new kernel would get the fixed slots: refused, nothing written.
+xm_env 'mem=32M console=ttyAMA0,115200 panic=20 rootfstype=squashfs init=/init'
+set_cmdline "$XM_ARGS"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "cannot turn into the split one (mtdparts=hi_sfc:" &&
+    ! grep -q "fw_setenv" "$SB/tmp/flash.log" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "fixed slots only on the command line, not in the saved bootargs: refused, nothing written"
+else
+    bad "command-line-only fixed slots, rc=$RC out='$OUT'"
+fi
+
+# A partition the booted mtdparts marks read-only refuses the write before a
+# byte lands; found before the env is given the split layout.
+xm_env
+printf '0x800\n' > "$SB/sys/class/mtd/mtd2/flags"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "read-only to this kernel" &&
+    [ "$(cat "$SB/tmp/env.bootargs")" = "$XM_ARGS" ] &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "a read-only kernel partition: refused before the env changes, nothing written"
+else
+    bad "read-only partition, rc=$RC env='$(cat "$SB/tmp/env.bootargs")' out='$OUT'"
+fi
+rm -f "$SB/sys/class/mtd/mtd2/flags"
+
+# The env changed, then the write refused before its first block: nothing
+# reached the flash, so the env goes back for the old firmware instead of
+# leaving it to boot on the split mtdparts.
+xm_env
+before=$(md5sum < "$SB/dev/mtdblock1")
+chmod a-w "$SB/dev/mtdblock2"
+run -z --archive="$SB/tmp/fw.tgz"
+chmod u+w "$SB/dev/mtdblock2"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "nothing reached the chip" &&
+    printf '%s' "$OUT" | grep -q "back as they were" &&
+    [ "$(md5sum < "$SB/dev/mtdblock1")" = "$before" ] &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "a write refused before its first block: the env goes back for the old firmware"
+else
+    bad "write refused before the first block, rc=$RC out='$OUT'"
+fi
+
+# The kernel slot not where firmware.bin goes: refused before anything changes.
+xm_env 'console=ttyAMA0,115200 mtdparts=hi_sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),-(rootfs_data)'
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "cannot turn into the split one" &&
+    ! grep -q "fw_setenv bootargs" "$SB/tmp/flash.log" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "a mtdparts that cannot be mapped onto the split layout is refused, nothing written"
+else
+    bad "unmappable mtdparts, rc=$RC out='$OUT'"
+fi
+
+# A bootloader env that does not keep the change: the env partition goes back
+# byte for byte and the image is not written.
+xm_env
+before=$(md5sum < "$SB/dev/mtdblock1")
+STUB_SETENV_LIE=1 run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "did not take the split layout" &&
+    [ "$(md5sum < "$SB/dev/mtdblock1")" = "$before" ] &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "a bootloader that does not take the new mtdparts gets its env back, nothing written"
+else
+    bad "setenv refused, rc=$RC out='$OUT'"
+fi
+
+# A "firmware" partition that does not start where the image goes is not one
+# the new kernel could divide: refused, not taken for a split map.
+xm_env 'console=ttyAMA0,115200 mtdparts=hi_sfc:256k(boot),256k(env),2048k(kernel),5120k(rootfs),-(rootfs_data),7168k@0x280000(firmware)'
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "cannot turn into the split one" &&
+    ! grep -q "fw_setenv bootargs" "$SB/tmp/flash.log" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "a firmware partition away from the image's start is refused, nothing written"
+else
+    bad "misplaced firmware alias, rc=$RC out='$OUT'"
+fi
+
+# An env that cannot be read: the command line U-Boot passed decides. The
+# vendor's fixed slots there are refused; none at all is fine.
+xm_env; rm -f "$SB/tmp/env.bootargs"
+set_cmdline "$XM_ARGS"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "cannot turn into the split one" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "no readable env and a fixed-slot command line: refused, nothing written"
+else
+    bad "unreadable env, fixed cmdline, rc=$RC out='$OUT'"
+fi
+xm_env; rm -f "$SB/tmp/env.bootargs"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x80000 0x80000 8)" = "$FW_HEAD" ]; then
+    ok "no readable env and no mtdparts on the command line: the upgrade goes ahead"
+else
+    bad "unreadable env, plain cmdline, rc=$RC out='$OUT'"
+fi
+
+# The env cannot be put back: said, with the bootargs to set by hand.
+xm_env
+chmod a-w "$SB/dev/mtdblock1"
+STUB_SETENV_LIE=1 run -z --archive="$SB/tmp/fw.tgz"
+chmod u+w "$SB/dev/mtdblock1"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "could NOT be put back" &&
+    printf '%s' "$OUT" | grep -qF "bootargs=$XM_ARGS" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "an env that cannot be restored is reported, with the old bootargs to set"
+else
+    bad "env restore failure, rc=$RC out='$OUT'"
+fi
+
 # A 3.x kernel gives no partition offsets in sysfs (they came in 4.1): the
 # 3.18 of the Hi3516CV300 and Hi3519V101 families and Hi3536CV100, the 3.0
 # and 3.4 of the oldest SoCs. The offsets then follow from the partition
@@ -3599,6 +4360,61 @@ else
     bad "split layout without sysfs offsets, rc=$RC out='$OUT'"
 fi
 
+# Linux 6.12 recursive DT subpartitions: kernel, rootfs and rootfs_data sit
+# beneath mtd2 (firmware) in sysfs with parent-relative offsets. mtd_geometry()
+# walks ../offset so every subpartition resolves to its chip-absolute offset.
+nested_split_sysfs() {
+    local base=$((0x50000))
+    rm -rf "$SB/sys/devices" "$SB/sys/class/mtd"
+    mkdir -p "$SB/sys/devices/mtd/mtd0" "$SB/sys/devices/mtd/mtd1" \
+        "$SB/sys/devices/mtd/mtd2/mtd3" "$SB/sys/devices/mtd/mtd2/mtd4" \
+        "$SB/sys/devices/mtd/mtd2/mtd5" "$SB/sys/class/mtd"
+    printf 'u-boot\n' > "$SB/sys/devices/mtd/mtd0/name"
+    printf '0\n' > "$SB/sys/devices/mtd/mtd0/offset"
+    printf '%d\n' $((0x40000)) > "$SB/sys/devices/mtd/mtd0/size"
+    printf 'env\n' > "$SB/sys/devices/mtd/mtd1/name"
+    printf '%d\n' $((0x40000)) > "$SB/sys/devices/mtd/mtd1/offset"
+    printf '%d\n' $((0x10000)) > "$SB/sys/devices/mtd/mtd1/size"
+    printf 'firmware\n' > "$SB/sys/devices/mtd/mtd2/name"
+    printf '%d\n' "$base" > "$SB/sys/devices/mtd/mtd2/offset"
+    printf '%d\n' $((0x800000 - base)) > "$SB/sys/devices/mtd/mtd2/size"
+    printf 'kernel\n' > "$SB/sys/devices/mtd/mtd2/mtd3/name"
+    printf '0\n' > "$SB/sys/devices/mtd/mtd2/mtd3/offset"
+    printf '%d\n' $((0x1e0000)) > "$SB/sys/devices/mtd/mtd2/mtd3/size"
+    printf 'rootfs\n' > "$SB/sys/devices/mtd/mtd2/mtd4/name"
+    printf '%d\n' $((0x1e0000)) > "$SB/sys/devices/mtd/mtd2/mtd4/offset"
+    printf '%d\n' $((0x280000)) > "$SB/sys/devices/mtd/mtd2/mtd4/size"
+    printf 'rootfs_data\n' > "$SB/sys/devices/mtd/mtd2/mtd5/name"
+    printf '%d\n' $((0x460000)) > "$SB/sys/devices/mtd/mtd2/mtd5/offset"
+    printf '%d\n' $((0x800000 - base - 0x460000)) > "$SB/sys/devices/mtd/mtd2/mtd5/size"
+    for n in 0 1 2; do
+        ln -s "$SB/sys/devices/mtd/mtd$n" "$SB/sys/class/mtd/mtd$n"
+    done
+    for n in 3 4 5; do
+        ln -s "$SB/sys/devices/mtd/mtd2/mtd$n" "$SB/sys/class/mtd/mtd$n"
+    done
+}
+nested_split_sysfs
+geo_nested=$(MTD_SYS="$SB/sys/class/mtd" dash -c "$(sed -n '/^mtd_geometry()/,/^}/p' "$SRC"); mtd_geometry" 3>/dev/null)
+if printf '%s\n' "$geo_nested" | grep -qx "mtd3 $((0x50000)) $((0x1e0000)) kernel" &&
+    printf '%s\n' "$geo_nested" | grep -qx "mtd4 $((0x230000)) $((0x280000)) rootfs" &&
+    printf '%s\n' "$geo_nested" | grep -qx "mtd5 $((0x4b0000)) $((0x350000)) rootfs_data"; then
+    ok "nested DT subpartitions: mtd_geometry resolves parent-relative offsets to chip offsets"
+else
+    bad "nested DT subpartitions: unexpected mtd_geometry output: [$geo_nested]"
+fi
+split_env split
+nested_split_sysfs
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] &&
+    [ "$(dd if="$SB/dev/mtdblock2" bs=1 skip=$((OVL - 0x50000)) count=12 2>/dev/null)" = OPENIPC-OVL1 ] &&
+    blob_files 2 "$OVL" 0x50000 | grep -q 'etc/marker' && rebooted; then
+    ok "nested DT subpartitions: split firmware.bin flashed through mtd2 and settings staged"
+else
+    bad "nested DT subpartitions: split upgrade failed, rc=$RC out='$OUT'"
+fi
+rm -rf "$SB/sys/devices"
+
 # Some offsets in sysfs and some not: still checked as worked out.
 split_env fixed
 rm -f "$SB"/sys/class/mtd/mtd3/offset
@@ -3631,16 +4447,129 @@ else
     bad "derived offsets over unrecognised partitions must refuse, rc=$RC out='$OUT'"
 fi
 
-# The same under an older bootloader, which spells out the fixed slots: any
-# U-Boot that loads the kernel from 0x50000 boots the split layout, since the
-# kernel finds its own partitions, so nothing about the bootloader is asked.
+# The same under an older bootloader, which spells out the fixed slots: it is
+# installed, and its saved mtdparts become the split layout's, since a kernel
+# that takes mtdparts from the command line would otherwise mount the old
+# rootfs slot (#2385).
 split_env fixed
-set_cmdline 'mem=32M console=ttyAMA0,115200 panic=20 rootfstype=squashfs root=/dev/mtdblock3 init=/init mtdparts=sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),-(rootfs_data) mmz_allocator=gk'
+OLD_ARGS='mem=32M console=ttyAMA0,115200 panic=20 rootfstype=squashfs root=/dev/mtdblock3 init=/init mtdparts=sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),-(rootfs_data) mmz_allocator=gk'
+set_cmdline "$OLD_ARGS"
+printf '%s\n' "$OLD_ARGS" > "$SB/tmp/env.bootargs"
 run -z --archive="$SB/tmp/fw.tgz"
-if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] && rebooted; then
-    ok "split image under an older bootloader's fixed-slot command line: installed"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] && rebooted &&
+    grep -q 'mtdparts=sfc:256k(boot),64k(env),-(firmware) mmz_allocator=gk' "$SB/tmp/env.bootargs"; then
+    ok "split image under an older bootloader's fixed-slot command line: installed, mtdparts rewritten"
 else
-    bad "split image under an older bootloader must install, rc=$RC out='$OUT'"
+    bad "split image under an older bootloader must install, rc=$RC env='$(cat "$SB/tmp/env.bootargs")' out='$OUT'"
+fi
+
+# OpenIPC's own U-Boot passes mtdparts=${mtdparts}, a variable its flash scan
+# sets at every boot. The reference is followed: the saved layout, the firmware
+# alias over the slots beside a rootfs_data, is rewritten in the variable (the
+# scan replaces it at the next boot anyway; a U-Boot without the scan boots
+# the split layout from it).
+OIPC_ARGS='mem=${osmem} rmem=${rmem} console=ttyS1,115200 panic=20 root=/dev/mtdblock3 rootfstype=squashfs init=/init mtdparts=${mtdparts} ${extras}'
+split_env fixed
+printf '%s\n' "$OIPC_ARGS" > "$SB/tmp/env.bootargs"
+printf '%s\n' 'jz_sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),7168k@0x50000(firmware),-(rootfs_data)' > "$SB/tmp/env.mtdparts"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] && rebooted &&
+    ! grep -q "fw_setenv bootargs" "$SB/tmp/flash.log" &&
+    [ "$(cat "$SB/tmp/env.mtdparts")" = 'jz_sfc:256k(boot),64k(env),-(firmware)' ]; then
+    ok "OpenIPC U-Boot's mtdparts=\${mtdparts} with a firmware alias: installed, the variable rewritten"
+else
+    bad "mtdparts=\${mtdparts} with a firmware alias, rc=$RC log='$(cat "$SB/tmp/flash.log")' out='$OUT'"
+fi
+
+# The alias is the kernel and rootfs slots, 7168k: a split image larger than
+# that (one the 8 MiB lite flash still holds) is the slots' rewrite, not a
+# refusal. Every fixed-slot camera on OpenIPC U-Boot has this alias.
+SPLIT_FIT_BLOCKS=40 SPLIT_SQ_USED=$((79 * 65536)) split_env fixed
+printf '%s\n' "$OIPC_ARGS" > "$SB/tmp/env.bootargs"
+printf '%s\n' 'jz_sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),7168k@0x50000(firmware),-(rootfs_data)' > "$SB/tmp/env.mtdparts"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(stat -c %s "$SB/tmp/firmware.bin.gk7205v200")" -gt $((7168 * 1024)) ] &&
+    [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] && rebooted &&
+    [ "$(cat "$SB/tmp/env.mtdparts")" = 'jz_sfc:256k(boot),64k(env),-(firmware)' ] &&
+    [ "$(cat "$SB/tmp/env.bootargs")" = "$OIPC_ARGS" ]; then
+    ok "mtdparts=\${mtdparts}, a split image past the 7168k firmware alias: the variable rewritten"
+else
+    bad "split image past the firmware alias, rc=$RC mtdparts='$(cat "$SB/tmp/env.mtdparts")' out='$OUT'"
+fi
+
+# The variable without the alias: the rewrite goes into the variable, and
+# bootargs keep the reference.
+split_env fixed
+printf '%s\n' "$OIPC_ARGS" > "$SB/tmp/env.bootargs"
+printf '%s\n' 'jz_sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),-(rootfs_data)' > "$SB/tmp/env.mtdparts"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] &&
+    [ "$(cat "$SB/tmp/env.mtdparts")" = 'jz_sfc:256k(boot),64k(env),-(firmware)' ] &&
+    [ "$(cat "$SB/tmp/env.bootargs")" = "$OIPC_ARGS" ]; then
+    ok "mtdparts=\${mtdparts} with fixed slots: the variable rewritten, bootargs untouched"
+else
+    bad "mtdparts=\${mtdparts} fixed slots, rc=$RC mtdparts='$(cat "$SB/tmp/env.mtdparts")' bootargs='$(cat "$SB/tmp/env.bootargs")' out='$OUT'"
+fi
+
+# A hand-off that does not happen reboots with nothing written: the env the
+# run changed before the pivot goes back first, or the old firmware boots on
+# the split layout's mtdparts.
+split_env fixed
+printf '%s\n' "$OIPC_ARGS" > "$SB/tmp/env.bootargs"
+printf '%s\n' 'jz_sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),-(rootfs_data)' > "$SB/tmp/env.mtdparts"
+printf 'ENVDATA' | dd of="$SB/dev/mtdblock1" conv=notrunc 2>/dev/null
+before=$(md5sum < "$SB/dev/mtdblock1")
+STUB_PIVOT_RC=0
+run -z --archive="$SB/tmp/fw.tgz"
+if grep -q "^kill -QUIT 1" "$SB/tmp/flash.log" &&
+    printf '%s' "$OUT" | grep -q "did not hand over" &&
+    printf '%s' "$OUT" | grep -q "back as they were" &&
+    [ "$(md5sum < "$SB/dev/mtdblock1")" = "$before" ] &&
+    [ "$(flash_at 2 0x50000 0x50000 8)" != "$FW_HEAD" ]; then
+    ok "mtdparts=\${mtdparts} rewritten, then a hand-off that fails: the env goes back before the reboot"
+else
+    bad "failed hand-off after the mtdparts rewrite, rc=$RC out='$OUT'"
+fi
+
+# A reference to a variable the env does not hold: refused, nothing written.
+split_env fixed
+printf '%s\n' "$OIPC_ARGS" > "$SB/tmp/env.bootargs"
+rm -f "$SB/tmp/env.mtdparts"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "cannot turn into the split one" &&
+    ! grep -q "fw_setenv" "$SB/tmp/flash.log" &&
+    [ "$(flash_at 2 0x50000 0x50000 8)" != "$FW_HEAD" ]; then
+    ok "mtdparts=\${mtdparts} with no such variable saved: refused, nothing written"
+else
+    bad "mtdparts=\${mtdparts} unset, rc=$RC out='$OUT'"
+fi
+rm -f "$SB/tmp/env.mtdparts"
+
+# --force_ver skips the version check, not the checksum: an image changed
+# after its md5sum was made is refused, nothing written.
+split_env split
+(cd "$SB/stage" && printf X | dd of=firmware.bin.gk7205v200 bs=1 seek=100 conv=notrunc 2>/dev/null &&
+    tar cf - . | gzip > "$SB/tmp/fw.tgz")
+run -z --force_ver --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "Wrong checksum" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "--force_ver keeps the checksum: a changed image is refused, nothing written"
+else
+    bad "--force_ver and a bad checksum, rc=$RC out='$OUT'"
+fi
+
+# A gzip CRC error is the archive's own word that its contents are not what
+# went in; tar's success behind it does not count. Refused, nothing written.
+split_env split
+sz=$(stat -c %s "$SB/tmp/fw.tgz")
+b=$(xxd -p -s $((sz - 8)) -l 1 "$SB/tmp/fw.tgz")
+printf "\\$(printf %03o $((0x$b ^ 0xff)))" | dd of="$SB/tmp/fw.tgz" bs=1 seek=$((sz - 8)) conv=notrunc 2>/dev/null
+run -z --force_md5 --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "Cannot extract" &&
+    [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ]; then
+    ok "an archive whose gzip CRC does not match is refused, nothing written"
+else
+    bad "gzip CRC error, rc=$RC out='$OUT'"
 fi
 
 # An image that leaves no block for the settings is refused before the write.
@@ -3665,6 +4594,38 @@ else
     bad "a vendor word in the uImage name must not hide the SoC, rc=$RC out='$OUT'"
 fi
 
+# A SoC model with a hyphen of its own, nt98332-a64 (the AArch64 NA51103
+# board; the AArch32 ones are nt98332): its uImage, "Linux-<version>-nt98332-a64",
+# and its hostname, "openipc-nt98332-a64", name it whole. Taken on its own
+# camera; refused on the AArch32 nt98332 and the other way round, nothing
+# written.
+hyphen_env() {
+    split_env split
+    set_platform "$1_lite"; STUB_SOC=$1; STUB_IMG_SOC=$2; STUB_VENDOR=novatek
+    rm -f "$SB/tmp/firmware.bin.gk7205v200"
+    make_split_fw "$SB/tmp/firmware.bin.$1" "$2" 30 $((40 * 65536 - 4000))
+    make_archive "$SB/tmp/firmware.bin.$1"
+}
+hyphen_env nt98332-a64 nt98332-a64
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 4)" = 27051956 ] && rebooted; then
+    ok "split layout: a hyphenated SoC model (nt98332-a64) takes its own image"
+else
+    bad "a hyphenated SoC model must take its own image, rc=$RC out='$OUT'"
+fi
+for pair in "nt98332 nt98332-a64" "nt98332-a64 nt98332"; do
+    set -- $pair
+    hyphen_env "$1" "$2"
+    run -z --archive="$SB/tmp/fw.tgz"
+    if [ "$RC" -ne 0 ] && [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ] && nothing_wrote &&
+        ! rebooted; then
+        ok "split layout: an $1 camera refuses the $2 image, nothing written"
+    else
+        bad "split layout: an $1 camera must refuse the $2 image, rc=$RC out='$OUT'"
+    fi
+done
+unset -f hyphen_env
+
 # Another SoC's image: refused before anything is written.
 split_env split
 make_split_fw "$SB/tmp/firmware.bin.gk7205v200" gk7205v300 30 $((40 * 65536 - 4000))
@@ -3676,6 +4637,50 @@ if [ "$RC" -ne 0 ] && [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ] && not
 else
     bad "split layout: wrong SoC must be refused, rc=$RC out='$OUT'"
 fi
+
+# An archive whose images are all named for another SoC: what a gk7206v12a
+# camera was handed once the family image was renamed gk7206v11a. Without -f
+# it is refused, naming the camera, before anything is written; with -f it is
+# taken under that SoC's name and written. Offline: no manifest @alias.
+split_env split
+rm -f "$SB/tmp/firmware.bin.gk7205v200"
+make_split_fw "$SB/tmp/firmware.bin.gk7205v300" gk7205v300 30 $((40 * 65536 - 4000))
+make_archive "$SB/tmp/firmware.bin.gk7205v300"
+rm -f "$SB/tmp/firmware.bin.gk7205v300"
+run -z --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -ne 0 ] && [ "$(xxd -p -l 4 "$SB/dev/mtdblock2")" = 00000000 ] && nothing_wrote &&
+    ! rebooted && ! printf '%s' "$OUT" | grep -qF "Forced:"; then
+    ok "split layout: an archive named for another SoC is refused without -f"
+else
+    bad "split layout, foreign-named archive without -f: rc=$RC out='$OUT'"
+fi
+split_env split
+rm -f "$SB/tmp/firmware.bin.gk7205v200"
+make_split_fw "$SB/tmp/firmware.bin.gk7205v300" gk7205v300 30 $((40 * 65536 - 4000))
+make_archive "$SB/tmp/firmware.bin.gk7205v300"
+rm -f "$SB/tmp/firmware.bin.gk7205v300"
+run -z -f --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] && rebooted &&
+    printf '%s' "$OUT" | grep -qF "Forced: images named for gk7205v300, this camera is gk7205v200"; then
+    ok "split layout: -f takes an archive named for another SoC and writes it"
+else
+    bad "split layout, foreign-named archive with -f: rc=$RC out='$OUT'"
+fi
+rm -f "$SB"/tmp/firmware.bin.gk7205v300*
+# The same with a hyphenated model in the names (nt98332-a64): -f finds it.
+split_env split
+rm -f "$SB/tmp/firmware.bin.gk7205v200"
+make_split_fw "$SB/tmp/firmware.bin.nt98332-a64" nt98332-a64 30 $((40 * 65536 - 4000))
+make_archive "$SB/tmp/firmware.bin.nt98332-a64"
+rm -f "$SB/tmp/firmware.bin.nt98332-a64"
+run -z -f --archive="$SB/tmp/fw.tgz"
+if [ "$RC" -eq 0 ] && [ "$(flash_at 2 0x50000 0x50000 8)" = "$FW_HEAD" ] && rebooted &&
+    printf '%s' "$OUT" | grep -qF "Forced: images named for nt98332-a64, this camera is gk7205v200"; then
+    ok "split layout: -f takes an archive named for a hyphenated model and writes it"
+else
+    bad "split layout, hyphenated foreign-named archive with -f: rc=$RC out='$OUT'"
+fi
+rm -f "$SB"/tmp/firmware.bin.nt98332-a64*
 # Bytes past the squashfs: not what post-image.sh packs, and they would run
 # into the settings. Refused before anything moves.
 split_env split
@@ -3843,6 +4848,31 @@ for c in gk7205v200 ssc338q hi3516cv6xx; do
         bad "--channel, $c: expected 'Download from $want', rc=$RC out='$OUT'"
     fi
 done
+# A board built weekly (ci-matrix.py's WEEKLY_BOARDS) is missing from the
+# weekday builds a channel names. --channel takes its newest build that has it;
+# --build still means the one build named, and refuses.
+printf '@channel stable nightly-2\nnightly-2 gk7205v200_lite nor %s\nnightly-1 gk7205v200_lite nor %s\nnightly-1 ssc338q_lite nor %s\n' \
+    "$F/openipc.gk7205v200-nor-lite.tgz" "$F/openipc.gk7205v200-nor-lite.tgz" \
+    "$F/openipc.ssc338q-nor-lite.tgz" > "$SB/manifest.flat"
+reset_env; set_meminfo 8192; STUB_DL_BYTES=8691055
+set_platform ssc338q_lite; STUB_SOC=ssc338q
+RUN_ENV="STUB_MANIFEST=$SB/manifest.flat"
+run -z --channel=stable
+if printf '%s' "$OUT" | grep -qF "Resolved nightly-1 for ssc338q_lite" &&
+    printf '%s' "$OUT" | grep -qF "Download from $F/openipc.ssc338q-nor-lite.tgz" && nothing_wrote; then
+    ok "--channel, a board missing from the channel's build takes its newest build"
+else
+    bad "--channel fallback: expected nightly-1, rc=$RC out='$OUT'"
+fi
+reset_env; set_meminfo 8192; STUB_DL_BYTES=8691055
+set_platform ssc338q_lite; STUB_SOC=ssc338q
+RUN_ENV="STUB_MANIFEST=$SB/manifest.flat"
+run -z --build=nightly-2
+if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -qF "No artifact for ssc338q_lite in nightly-2"; then
+    ok "--build, a build without this board is refused, not swapped for another"
+else
+    bad "--build=nightly-2 must refuse, rc=$RC out='$OUT'"
+fi
 rm -f "$SB/manifest.flat"
 unset STUB_SOC STUB_SPLIT_PUBLISHED
 
@@ -3919,6 +4949,15 @@ if printf '%s' "$OUT" | grep -qF "return to this one with" &&
 else
     bad "rollback line, listed build: out='$OUT'"
 fi
+# Asked after the unpack, when /tmp already holds the image: a staged 1.9 MB
+# manifest there was what OOM-killed a 32 MB hi3516ev200's WebUI upgrade (#2976).
+if grep -qx stream "$SB/tmp/manifest-fetches" 2>/dev/null &&
+    ! grep -q '/manifest\.' "$SB/tmp/manifest-fetches"; then
+    ok "rollback line: the manifest is streamed, not staged in /tmp"
+else
+    bad "rollback line fetches: '$(cat "$SB/tmp/manifest-fetches" 2>/dev/null)'"
+fi
+manifest_reset
 # /tmp is RAM, and the flash phase still needs it: the manifest goes once the
 # block above is printed, so no write finds it there.
 if [ ! -e "$SB/tmp/manifest-at-flash" ] && flashed /dev/mtd3; then
@@ -3936,6 +4975,18 @@ if printf '%s' "$OUT" | grep -qF "nightly-20260601-aaaaaaa is no longer in the m
 else
     bad "rollback line, pruned build: rc=$RC out='$OUT'"
 fi
+# A transfer cut short is a list cut short: it may simply not have reached the
+# build yet, so it answers nothing rather than "pruned".
+banner_case; banner_dl
+RUN_ENV="STUB_MANIFEST=$SB/manifest.flat STUB_MANIFEST_RC=28"
+run -z -k -r
+if printf '%s' "$OUT" | grep -qF "is still published" &&
+    ! printf '%s' "$OUT" | grep -qF "no longer in the manifest" && flashed /dev/mtd3; then
+    ok "rollback line: an unfinished manifest is no verdict"
+else
+    bad "rollback line, unfinished manifest: rc=$RC out='$OUT'"
+fi
+manifest_reset
 # A run from local files may be offline, with its services already stopped:
 # it does not wait on the network for the rollback line, and says the
 # command holds only while the build is published.
@@ -4126,6 +5177,42 @@ else
     bad "aliased builder profile, foreign image: rc=$RC out='$OUT'"
 fi
 
+# -f: the archive's images all carry one other SoC's name, and are taken
+# under it -- the SoC checks themselves are what -f skips.
+alias_case gk7205v300
+STUB_IMG_SOC=gk7205v300
+run -z -f -k -r
+if [ "$RC" -eq 0 ] && flashed /dev/mtd2 && flashed /dev/mtd3 &&
+    printf '%s' "$OUT" | grep -qF "Forced: images named for gk7205v300"; then
+    ok "-f: kernel and rootfs named for another SoC are flashed"
+else
+    bad "-f, images named for another SoC: rc=$RC out='$OUT'"
+fi
+rm -f "$SB"/tmp/*.gk7205v300
+
+# ...but only images this archive brought: a kernel an interrupted run left in
+# /tmp under that name is not taken for one the archive lacks.
+reset_env
+STUB_VENDOR=goke STUB_SOC=gk7205v210
+set_platform gk7205v210_lite_acme-cam1
+STUB_IMG_PLATFORM=gk7205v210_lite_acme-cam1
+STUB_IMG_SOC=gk7205v300
+rm -f "$SB"/tmp/*.gk7205v300
+make_rootfs "$SB/tmp/rootfs.squashfs.gk7205v300"
+make_archive "$SB/tmp/rootfs.squashfs.gk7205v300"
+mkdir -p "$SB/keep" && mv "$SB/tmp/fw.tgz" "$SB/keep/dl.tgz"
+rm -f "$SB"/tmp/*.gk7205v300*
+make_uimage "$SB/tmp/uImage.gk7205v300" gk7205v300
+STUB_DL_FILE="$SB/keep/dl.tgz"
+run -z -f -k -r
+if [ "$RC" -ne 0 ] && nothing_wrote && ! rebooted &&
+    printf '%s' "$OUT" | grep -qF "uImage.gk7205v300 did not come from this archive"; then
+    ok "-f: an image left in /tmp by another run is not taken for the archive's"
+else
+    bad "-f, stale foreign kernel in /tmp: rc=$RC out='$OUT'"
+fi
+rm -f "$SB"/tmp/*.gk7205v300
+
 # An archive named for the canonical model is taken as it always was.
 alias_case gk7205v200
 STUB_IMG_SOC=gk7205v200
@@ -4141,11 +5228,11 @@ reset_env
 echo "=== Part 2: invariants in $SRC ==="
 
 # An option named in a user-facing message must exist in the parser.
-# --connect-timeout, --speed-limit/--speed-time and --max-filesize are curl's,
-# and --exclude is tar's, not ours.
+# --connect-timeout, --speed-limit/--speed-time, --max-filesize and --compressed
+# are curl's, and --exclude is tar's, not ours.
 for opt in $(grep -oE '\-\-[a-z_]+' "$SRC" | sort -u); do
     case "$opt" in
-        --force_*|--wipe_overlay|--no_reboot|--no_update|--no_ramfs|--help|--web|--url|--archive|--kernel|--rootfs|--channel|--build|--list*|--history|--insecure|--connect*|--speed*|--proto*|--max*|--exclude) continue ;;
+        --force_*|--wipe_overlay|--no_reboot|--no_update|--no_ramfs|--help|--web|--vigil|--url|--archive|--kernel|--rootfs|--channel|--build|--list*|--history|--insecure|--connect*|--speed*|--proto*|--max*|--compressed|--exclude) continue ;;
     esac
     bad "message references '$opt', which the option parser does not accept"
 done
@@ -4463,7 +5550,7 @@ grep -qE 'curl[^|#]* -k( |$)' "$SRC" \
 grep -q '^\s*--insecure)' "$SRC" \
     && ok "--insecure is the explicit, per-run opt-out" \
     || bad "--insecure is gone; a private mirror with a self-signed certificate has no way in"
-awk '/^self_update\(\)/,/^}/' "$SRC" | grep -q -- '--proto =https' \
+awk '/^self_update_fetch\(\)/,/^}/' "$SRC" | grep -q -- '--proto =https' \
     && ok "self_update fetches the script it will exec over https only" \
     || bad "self_update must pin --proto/--proto-redir to https: a redirect to http hands root to the network"
 awk '/^self_update\(\)/,/^}/' "$SRC" | grep -qE 'mv [^ ]*sysupgrade\.part' \
@@ -4472,9 +5559,11 @@ awk '/^self_update\(\)/,/^}/' "$SRC" | grep -qE 'mv [^ ]*sysupgrade\.part' \
 awk '/^self_update\(\)/,/^}/' "$SRC" | grep -qE 'rm -f [^ ]*/sysupgrade( |$)' \
     && ok "self_update discards whatever an earlier run left before it fetches" \
     || bad "self_update must remove any stale /tmp/sysupgrade first, or a failed fetch falls through to it"
-awk '/^probe_url\(\)/,/^}/' "$SRC" | grep -q 'clock_from_http' \
+awk '/^fetch_url\(\)/,/^}/' "$SRC" | grep -q 'clock_from_http' \
+    && awk '/^probe_url\(\)/,/^}/' "$SRC" | grep -q 'fetch_url' \
+    && awk '/^fetch_manifest\(\)/,/^}/' "$SRC" | grep -q 'fetch_url' \
     && ok "a date failure retries once with the clock taken from HTTP, not with -k" \
-    || bad "probe_url must fall back to clock_from_http, or an NTP-blocked camera can never upgrade"
+    || bad "fetch_url (used by probe_url and fetch_manifest) must fall back to clock_from_http, or an NTP-blocked camera can never upgrade"
 awk '/^clock_from_http\(\)/,/^}/' "$SRC" | grep -q '"\$web" -gt "\$now"' \
     && ok "clock_from_http only ever moves the clock forward" \
     || bad "clock_from_http must be forward-only: a spoofed Date header must not revive an expired certificate"
@@ -4777,6 +5866,64 @@ done
 awk '/^restore_resources\(\)/,/^}/' "$SRC" | grep -q 'release_vm_for_flash' \
     && ok "a camera that stays up gets its VM settings back" \
     || bad "restore_resources must call release_vm_for_flash"
+
+# Novatek HDAL phram staging: Phy[...] parsing, inward 4 KiB alignment,
+# pool-overlap refusal, dual-DDR disjoint pool tolerance, and ruling out
+# non-vendor boards before scanning /lib/modules.
+HDAL_DIR=$(mktemp -d)
+cat > "$HDAL_DIR/stopped" <<'HDAL_EOF'
+-------------------------VB PUB INFO ----------------------------------------------------------
+Max Count of pools: 96
+DDR1: paddr = 0x03000000, vaddr = 0x84000000, size = 0x05000000, Free = 0x024FC000, MaxFreeBlk = 0x024FAFF0
+Modules: user vdoprc vdocap vdoenc 
+
+-------------------------MEM LAYOUT -----------------------------------------------------------
+DDR1: Phy[0x03000000~0x08000000], Vir[0x84000000~0x89000000] Size=0x05000000
+   Pool-00: Phy[0x03001800~0x0477A800], Vir[0x84001800~0x8577A800] Size=0x01779000, common pool
+   Pool-01: Phy[0x0477A800~0x054A4800], Vir[0x8577A800~0x864A4800] Size=0x00D2A000, common pool
+   Pool-02: Phy[0x054A4800~0x05529800], Vir[0x864A4800~0x86529800] Size=0x00085000, common pool
+   Pool-03: Phy[0x05529800~0x05B03800], Vir[0x86529800~0x86B03800] Size=0x005DA000, common pool
+   Pool-04: Phy[0x05B03800~0x07FFF800], Vir[0x86B03800~0x88FFF800] Size=0x024FC000, [free]
+nvtmpp not init
+HDAL_EOF
+cp "$HDAL_DIR/stopped" "$HDAL_DIR/overlap"
+printf '   Pool-05: Phy[0x06000000~0x06100000], Vir[0x87000000~0x87100000] Size=0x00100000, vdoenc.o[0].max\n' >> "$HDAL_DIR/overlap"
+cp "$HDAL_DIR/stopped" "$HDAL_DIR/dual_ddr"
+cp "$HDAL_DIR/stopped" "$HDAL_DIR/malformed"
+printf '   Pool-05: Phy[?~?], Vir[0x87000000~0x87100000] Size=0x00100000, vdoenc.o[0].max\n' >> "$HDAL_DIR/malformed"
+printf '   Pool-05: Phy[0x10000000~0x12000000], Vir[0x90000000~0x92000000] Size=0x02000000, ddr2 pool\n' >> "$HDAL_DIR/dual_ddr"
+
+mmz_fn=$(sed -n '/^mmz_free_region()/,/^}/p' "$SRC")
+hdal_out=$(HISI_MMZ_ALLOC=/nonexistent HDAL_COMM_INFO="$HDAL_DIR/stopped" dash -c "$mmz_fn; mmz_free_region" 3>/dev/null)
+[ "$hdal_out" = "95436800 38776832" ] \
+    && ok "mmz_free_region parses NT98566 /proc/hdal/comm/info and rounds [free] inward to 4 KiB" \
+    || bad "mmz_free_region returned [$hdal_out] for NT98566 fixture (expected 95436800 38776832)"
+
+if HISI_MMZ_ALLOC=/nonexistent HDAL_COMM_INFO="$HDAL_DIR/overlap" dash -c "$mmz_fn; mmz_free_region" >/dev/null 2>&1 3>/dev/null; then
+    bad "mmz_free_region must refuse a Novatek [free] tail overlapped by an allocated pool"
+else
+    ok "mmz_free_region refuses a Novatek [free] tail overlapped by an allocated pool"
+fi
+
+hdal_dual=$(HISI_MMZ_ALLOC=/nonexistent HDAL_COMM_INFO="$HDAL_DIR/dual_ddr" dash -c "$mmz_fn; mmz_free_region" 3>/dev/null)
+[ "$hdal_dual" = "95436800 38776832" ] \
+    && ok "mmz_free_region ignores a disjoint pool on another DDR controller" \
+    || bad "mmz_free_region failed on disjoint dual-DDR pool: [$hdal_dual]"
+if HISI_MMZ_ALLOC=/nonexistent HDAL_COMM_INFO="$HDAL_DIR/malformed" dash -c "$mmz_fn; mmz_free_region" >/dev/null 2>&1 3>/dev/null; then
+    bad "mmz_free_region must refuse a Novatek map with a pool row it cannot parse"
+else
+    ok "mmz_free_region refuses a Novatek map with a pool row it cannot parse"
+fi
+rm -rf "$HDAL_DIR"
+
+msp=$(awk '/^mmz_stage_possible\(\)/,/^}/' "$SRC")
+msp_v=$(printf '%s\n' "$msp" | grep -n 'HDAL_COMM_INFO' | head -1 | cut -d: -f1)
+msp_f=$(printf '%s\n' "$msp" | grep -n 'find ' | head -1 | cut -d: -f1)
+if [ -n "$msp_v" ] && [ -n "$msp_f" ] && [ "$msp_v" -lt "$msp_f" ]; then
+    ok "mmz_stage_possible checks for a vendor zone before scanning /lib/modules"
+else
+    bad "mmz_stage_possible must check vendor zone before find (vendor=$msp_v find=$msp_f)"
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then

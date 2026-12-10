@@ -9,7 +9,25 @@ export WGET := wget --show-progress --passive-ftp -nd -t5 -T10
 
 EXTERNAL_VENDOR := $(BR2_EXTERNAL)/../br-ext-chip-$(OPENIPC_SOC_VENDOR)
 OPENIPC_KERNEL := $(OPENIPC_SOC_VENDOR)-$(OPENIPC_SOC_FAMILY)
-OPENIPC_TOOLCHAIN := toolchain/toolchain.$(OPENIPC_KERNEL)
+include $(BR2_EXTERNAL_GENERAL_PATH)/toolchain-host.mk
+OPENIPC_TOOLCHAIN := toolchain/toolchain.$(OPENIPC_KERNEL)$(OPENIPC_TOOLCHAIN_SUFFIX)
+
+# linux.mk's target-finalize depmod, the one pass that indexes every module the
+# packages installed, runs only if lib/modules/$(LINUX_VERSION_PROBED) exists.
+# That probe runs `make kernelrelease` outside the package environment, without
+# the GIT_DIR=. every build step gets, and a kernel whose setlocalversion has no
+# `git rev-parse --show-cdup` guard (the XM 3.10.103 trees) finds this checkout
+# above it and appends "+": 3.10.103++, against modules built as 3.10.103+. The
+# test fails silently, and modules.dep is whichever per-package copy rsync laid
+# down last -- on the xm530v200 nightly it has no xiongmai/ or extra/ module at
+# all, so every V200 Wi-Fi arm's modprobe failed (#2853). An empty .scmversion
+# is what setlocalversion reads instead of asking git, so the probe agrees with
+# the build; kernels that have the guard, or (6.3 on) ignore the file, are
+# unchanged.
+define OPENIPC_LINUX_NO_SCMVERSION
+	touch $(LINUX_DIR)/.scmversion
+endef
+LINUX_POST_EXTRACT_HOOKS += OPENIPC_LINUX_NO_SCMVERSION
 
 # Buildroot leaves upstream's wpa_supplicant defconfig defaults for TDLS and
 # 802.11r in place and offers no Kconfig switch for either, so every board that
@@ -42,7 +60,7 @@ WPA_SUPPLICANT_CONFIG_DISABLE += CONFIG_TDLS CONFIG_IEEE80211R
 # the uImage from the kernel build, the FIT from rootfs_script.sh, which runs
 # before any filesystem is generated. Same include-order dependency as above:
 # the hook list is expanded when the rule runs.
-ifneq ($(wildcard $(EXTERNAL_VENDOR)/board/$(OPENIPC_SOC_FAMILY)/nand-fit.its),)
+ifneq ($(wildcard $(EXTERNAL_VENDOR)/board/$(OPENIPC_SOC_FAMILY)/nand-fit.its $(EXTERNAL_VENDOR)/board/$(OPENIPC_SOC_FAMILY)/ubinize-nand.cfg),)
 define OPENIPC_UBIFS_BOOT
 	mkdir -p $(TARGET_DIR)/boot
 	if [ -f $(BINARIES_DIR)/fitImage ]; then \
@@ -52,6 +70,22 @@ define OPENIPC_UBIFS_BOOT
 	fi
 endef
 ROOTFS_UBIFS_PRE_GEN_HOOKS += OPENIPC_UBIFS_BOOT
+
+# rootfs.ubi gives the rootfs volume 4 MiB above its image, as sysupgrade does
+# (ROOTFS_HEADROOM in rewrite_ubifs). rootfs_data takes every other block, and
+# U-Boot (`run ur`, recovery) recreates the rootfs volume from the old one's
+# blocks: it cannot resize rootfs_data, so an image that outgrew the old volume
+# cost the camera its settings. The board's ubinize-nand.cfg sets no vol_size
+# for the rootfs; it is added here, once the UBIFS image exists to be measured,
+# to a copy that ubi.mk then uses in place of the board's file. ubinize writes
+# only the image's LEBs, so rootfs.ubi does not grow.
+OPENIPC_UBINIZE_CFG = $(BUILD_DIR)/openipc-ubinize-nand.cfg
+define OPENIPC_UBI_ROOTFS_HEADROOM
+	sed "/^image=BR2_ROOTFS_UBIFS_PATH/a vol_size=$$(( $$(stat -c %s $(BINARIES_DIR)/rootfs.ubifs) + 4194304 ))" \
+		$(call qstrip,$(BR2_TARGET_ROOTFS_UBI_CUSTOM_CONFIG_FILE)) > $(OPENIPC_UBINIZE_CFG)
+endef
+ROOTFS_UBI_PRE_GEN_HOOKS += OPENIPC_UBI_ROOTFS_HEADROOM
+UBI_UBINIZE_CONFIG_FILE_PATH = $(OPENIPC_UBINIZE_CFG)
 endif
 
 # linux.mk passes INSTALL_MOD_STRIP=1, which the kernel turns into

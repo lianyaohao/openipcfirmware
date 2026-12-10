@@ -46,6 +46,16 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 # one edit. Every entry must have a br-ext-chip-*/configs/<board>_defconfig;
 # --self-test enforces that.
 ALL_BOARDS = [
+    # MStar [I3]
+    # One 3.18 kernel and musl toolchain for the family. These generic images
+    # have booted only in qemu-bench, each on its own machine with the
+    # OpenIPC/u-boot bootloader for it; the vendor stack streams on an MSC316DC
+    # camera (Imou LOOC 2) in OpenIPC/builder's msc316dc_lite_imou-looc2, built
+    # from this family. As for the AK3918AV100 parts, they are published so
+    # that owners of these cameras can be the first to run them.
+    "msc313e_lite", "msc316dc_lite", "msc316dm_lite",
+    # Sigmastar [I2M]
+    "ssr621q_lite",
     # Sigmastar [I6]
     "ssc325_lite", "ssc325de_lite",
     # Sigmastar [I6B]
@@ -57,6 +67,7 @@ ALL_BOARDS = [
     "ssc30kd_lite", "ssc30kq_lite", "ssc338q_lite",
     # Ingenic
     "t10_lite", "t20_lite", "t21_lite", "t30_lite", "t23_lite", "t31_lite", "t40_lite",
+    "t41_lite",
     # Hisilicon [HI3516AV100]
     "hi3516av100_lite", "hi3516av100_neo", "hi3516dv100_lite",
     # Hisilicon [HI3516CV100]
@@ -76,10 +87,16 @@ ALL_BOARDS = [
     "hi3516ev300_neo",
     # Hisilicon [HI3519V101]
     "hi3516av200_lite", "hi3516av200_neo", "hi3519v101_lite",
+    # Hisilicon [HI3521A]
+    "hi3520dv300_lite", "hi3521a_lite", "hi3531a_lite",
     # Hisilicon [misc]
-    "hi3520dv200_lite", "hi3536cv100_lite", "hi3536dv100_lite",
+    "hi3520dv200_lite", "hi3520dv200_neo", "hi3521v100_lite", "hi3535_lite",
+    "hi3536cv100_lite", "hi3536dv100_lite",
+    "hi3536v100_lite",
+    # Hisilicon [HI3521DV100]
+    "hi3520dv400_lite", "hi3521dv100_lite",
     # Goke [GK710X]
-    "gk7102_lite", "gk7102s_lite",
+    "gk7102_lite", "gk7102s_lite", "gk7102ca_lite",
     # Goke [GK7205V200]
     # gk7205v210 is firmware-identical to gk7205v200 --- built once and served
     # via gk7205v200's BR2_OPENIPC_SOC_ALIASES (manifest @alias).
@@ -87,9 +104,9 @@ ALL_BOARDS = [
     # Goke [GK7205V500]
     # gk7205v510 is firmware-identical to gk7205v500 --- built once and served
     # via gk7205v500's BR2_OPENIPC_SOC_ALIASES (manifest @alias).
-    "gk7201v200_lite", "gk7205v500_lite",
+    "gk7201v200_lite", "gk7201v300_lite", "gk7205v500_lite",
     # Goke [GK7206V100]
-    # gk7206v10/v10b/v11/v11a/v11at are firmware-identical to gk7206v12a ---
+    # gk7206v10/v10b/v11/v11at/v12a are firmware-identical to gk7206v11a ---
     # served via gk7206v100's BR2_OPENIPC_SOC_ALIASES (manifest @alias).
     "gk7206v100_lite",
     # Ambarella
@@ -97,10 +114,21 @@ ALL_BOARDS = [
     # Allwinner
     "v851s_lite",
     # Anyka [AK3918EV300]
-    # One 4.4.302 kernel and toolchain for every AK39 part. ak3918av130_lite
-    # is in UNBUILT_BOARDS until its prebuilt SDK modules have run on a camera.
-    "ak3910_lite", "ak3918_lite", "ak3918ev200_lite", "ak3918ev300_lite",
+    # One 4.4.302 kernel and toolchain for every AK39 part. ak3918av130_lite's
+    # ISP, encoder, Ethernet and SD drivers are the AnyCloud39AV130 SDK's
+    # prebuilt modules, matched to that kernel by vermagic and a struct-layout
+    # probe. On a Yoton WS03 (#2962) the I2C, ION, RTC, eFuse, PCM, SD, UIO and
+    # USB host modules have run; ak_isp and the encoder modules have not (see
+    # anyka-osdrv-ak3918av130.mk).
+    "ak3910_lite", "ak3918_lite", "ak3918ev200_lite", "ak3918ev200_ultimate", "ak3918ev300_lite",
     "ak3916ev300_lite", "ak3918ev330_lite", "ak3918ev331_lite",
+    "ak3918av130_lite",
+    # Anyka [AK3918AV100]
+    # The AnyCloud39AV100 SDK's own 4.4.282 kernel (OpenIPC/linux#208) and its
+    # prebuilt modules. They have booted only in qemu-bench; the image is
+    # published so that owners of these cameras can be the first to run it,
+    # which an unbuilt board can never get.
+    "ak3918av100_lite", "ak3918av100x_lite", "ak3918ev300l_lite",
     # Fullhan
     "fh8833v100_lite", "fh8852v100_lite", "fh8856v100_lite",
     "fh8852v200_lite", "fh8852v210_lite", "fh8856v200_lite", "fh8856v210_lite",
@@ -110,21 +138,29 @@ ALL_BOARDS = [
     # Grainmedia
     "gm8135_lite", "gm8136_lite",
     # Novatek
-    "nt98562_lite", "nt98566_lite",
+    "nt98562_lite", "nt98566_lite", "nt98321_lite", "nt98323_lite",
+    "nt98331_lite", "nt98332_lite", "nt98332-a64_lite",
     # Rockchip
-    "rv1103_lite", "rv1106_lite", "rv1109_lite", "rv1126_lite",
+    "rv1103_lite", "rv1106_lite", "rv1109_lite", "rv1109_emmc_lite", "rv1126_lite",
+    # rk3588_lite and rk3568_lite (Orange Pi 5 Plus, NanoPi R5C) are in
+    # WEEKLY_BOARDS
     # Xiongmai
     # xm550 is firmware-identical to xm530 --- built once and served via
     # xm530's BR2_OPENIPC_SOC_ALIASES (manifest @alias).
     "xm510_lite", "xm530_lite",
     # The V200 series: the xm530 family's kernel, built per chip.
     "xm530v200_lite", "xm533_lite", "xm535d1_lite", "xm535d2_lite", "xm535w1_lite",
+    "xm232_lite",
+    # xm8520d_lite, xm8521dv200_lite, xm8536d_lite and xm8536e_lite (the
+    # XM8520D and XM8521DV200 DVRs, the XM8536D and XM8536E NVRs) are in
+    # WEEKLY_BOARDS
     # Ultimate
     "ssc333_ultimate", "ssc335_ultimate", "ssc335de_ultimate", "ssc337_ultimate",
-    "ssc337de_ultimate", "ssc30kd_ultimate", "ssc30kq_ultimate", "ssc338q_ultimate",
-    "t20_ultimate", "t21_ultimate", "t31_ultimate", "t40_ultimate",
+    "ssc337de_ultimate", "ssc30kd_ultimate", "ssc30kq_ultimate", "ssc338q_ultimate", "ssc378de_ultimate",
+    "t20_ultimate", "t21_ultimate", "t31_ultimate", "t40_ultimate", "t41_ultimate",
     "hi3516av100_ultimate", "hi3516dv100_ultimate", "hi3518ev200_ultimate",
     "hi3516cv300_ultimate", "hi3516ev200_ultimate", "hi3516ev300_ultimate",
+    "nt98566_ultimate",
     "hi3518ev300_ultimate", "hi3516av200_ultimate",
     "gk7202v300_ultimate", "gk7205v200_ultimate", "gk7205v300_ultimate",
     "gk7205v500_ultimate",
@@ -158,17 +194,23 @@ UNBUILT_BOARDS = {
     "hi3516ev300_glibc": "variant 'glibc', not a standard matrix variant",
     "t31glibc_lite": "glibc toolchain variant of t31_lite",
 
-    # Real, and built locally. The other Anyka boards build every driver from
-    # source; this one's ISP, encoder, Ethernet and SD drivers are the
-    # AnyCloud39AV130 SDK's prebuilt modules, matched to the family kernel by
-    # vermagic and a struct-layout probe rather than by a boot (see
-    # general/package/anyka-osdrv-ak3918av130/anyka-osdrv-ak3918av130.mk). It
-    # joins ALL_BOARDS once those modules have run on an AV130 camera.
-    "ak3918av130_lite": "prebuilt SDK modules not yet run on an AV130 camera",
+    # Mainline kernel, no streamer yet, run only under qemu-bench. It joins
+    # ALL_BOARDS once it streams and has run on a camera.
+    "gm8126_lite": "no streamer, not run on a camera yet",
 
     # Not firmware images at all: no BR2_OPENIPC_VARIANT, so nothing the repack
     # step or the manifest knows how to name.
     "hi3519dv500_toolchain": "toolchain config, produces no firmware image",
+    # Axera's toolchain configs publish toolchain.axera-ax620{e,u} (#2852) for
+    # the ax620e_lite, ax630c_lite and ax620u_lite boards, which are in
+    # WEEKLY_BOARDS.
+    "ax620e_toolchain": "toolchain config, produces no firmware image",
+    "ax620u_toolchain": "toolchain config, produces no firmware image",
+    # T41 publishes its toolchain ahead of its boards (#2877), whose build
+    # needs toolchain.ingenic-t41 to exist.
+    "t41_toolchain": "toolchain config, produces no firmware image",
+    # Publishes toolchain.rockchip-rk35xx for rk3588_lite and rk3568_lite.
+    "rk35xx_toolchain": "toolchain config, produces no firmware image",
     "s2l22m_lite": "no variant set; Ambarella S2L has no board directory",
     "s2l33m_lite": "no variant set; Ambarella S2L has no board directory",
 
@@ -193,9 +235,9 @@ UNBUILT_BOARDS = {
 # the build is the one direction this must never fail in.
 NO_BUILD_WORKFLOWS = {
     "build-one.yml", "cleanup.yml", "gcc-compat.yml", "image.yml",
-    "issue-labeler.yml", "lint.yml", "manifest.yml", "qodo-gate.yml",
-    "shell-tests.yml", "stale-approvals.yml", "toolchain-asan.yml",
-    "toolchain.yml", "uboot.yml", "vendor-abi.yml",
+    "issue-labeler.yml", "lint.yml", "manifest.yml", "pr-merged.yml",
+    "qodo-gate.yml", "shell-tests.yml", "stale-approvals.yml", "toolchain-asan.yml",
+    "toolchain-aarch64.yml", "toolchain.yml", "uboot.yml", "vendor-abi.yml",
 }
 
 # Same for .github/scripts/.
@@ -210,9 +252,10 @@ NO_BUILD_SCRIPTS = {
     "build-summary.py", "enrich_manifest.py", "lint-issue-forms.py",
     "test_ca_bundle_lite.sh", "test_network_failover.sh",
     "lint-workflow-shell.py", "push_build.py", "soc_aliases.py",
-    "test_automount.sh", "test_check_mac.sh", "test_excludes_report.sh",
-    "test_load_hisilicon.sh", "test_load_goke.sh", "test_load_novatek.sh", "test_load_fullhan.sh", "test_load_hisilicon_layout.sh", "test_push_build.py", "test_shell_parse.sh",
-    "test_strip_shell_comments.sh", "test_sysupgrade.sh", "test_crashlog.sh", "test_majestic_supervise.sh",
+    "test_automount.sh", "test_automount_card_check.sh", "test_check_mac.sh", "test_excludes_report.sh",
+    "test_load_hisilicon.sh", "test_load_goke.sh", "test_load_goke_gk710x.sh", "test_load_novatek.sh", "test_load_opennovatek.sh", "test_load_fullhan.sh", "test_load_fullhan_v100.sh", "test_load_fullhan_fh865x.sh", "test_load_hisilicon_layout.sh", "test_push_build.py", "test_shell_parse.sh",
+    "test_strip_shell_comments.sh", "test_sysupgrade.sh", "test_crashlog.sh", "test_failsafe_log.sh", "test_majestic_supervise.sh",
+    "test_bootcount_clear.sh",
     "test_vigil_supervise.sh",
     "test_init_overlay.sh",
     # build-one.yml's request parser and its test: dispatch and shell-tests
@@ -222,7 +265,7 @@ NO_BUILD_SCRIPTS = {
 
 # CI plumbing: it decides how the build runs but cannot change a byte of what
 # ends up on a camera, so what needs proving is that the steps still work, not
-# that 96 images still come out the same. These get SMOKE_BOARDS.
+# that every image still comes out the same. These get SMOKE_BOARDS.
 #
 # ci-matrix.py is deliberately NOT here: a smoke set alone would never build a
 # board the edit adds to ALL_BOARDS. classify() gives it the smoke set plus
@@ -256,6 +299,8 @@ SMOKE_BOARDS = [
     "ssc338q_lite",           # SigmaStar
     "t31_lite",               # Ingenic, the only mips
     "rv1126_lite",            # Rockchip, and UBI with no squashfs
+    "rv1109_emmc_lite",       # Rockchip eMMC, the nightly boards' only ext4 rootfs
+                              # (Buildroot's EXT2 option; ax630c/rk3568/rk3588 are weekly)
     "gm8136_lite",            # GrainMedia, the only uclibc toolchain
     "nt98566_lite",           # Novatek
     "fh8852v200_lite",        # Fullhan
@@ -269,6 +314,12 @@ SMOKE_BOARDS = [
 # They are part of the tree like any other built board, so --self-test holds
 # them to the same contract, but they cost more than they are touched: the v83x
 # pair compile their own gcc and musl before the firmware, and change rarely.
+# The Axera boards are new and not yet run on a camera, so a weekly image is
+# enough until they are (#2670); ax630c_lite (Sipeed MaixCAM2, an SD card
+# image) has been booted only in QEMU. rk3588_lite and rk3568_lite (SD-card and
+# eMMC images, about half an hour each) have run on no board yet. The XM8520D
+# and XM8521DV200 DVRs (the same kernel, SATA and the split NOR layout,
+# openxiongmai's open media modules) are built weekly as well.
 #
 # A pull request builds them only for a change nothing else covers: their own
 # defconfigs, their board directory, or a package no nightly board builds. A
@@ -280,7 +331,10 @@ SMOKE_BOARDS = [
 # six days their last images stay where flashers and sysupgrade find them. A
 # nightly that skips because HEAD has not moved skips them too; they wait for the
 # next WEEKLY_DAY with a new commit.
-WEEKLY_BOARDS = ["v83x_lite", "v83x_ultimate"]
+WEEKLY_BOARDS = ["v83x_lite", "v83x_ultimate", "ax620e_lite", "ax620u_lite",
+                 "ax630c_lite", "rk3588_lite", "rk3568_lite",
+                 "xm8520d_lite", "xm8521dv200_lite", "xm8536d_lite",
+                 "xm8536e_lite"]
 WEEKLY_DAY = 6  # datetime.weekday(): Sunday, UTC
 
 # Board directories with no board in ALL_BOARDS. Their defconfigs exist but are
@@ -288,11 +342,11 @@ WEEKLY_DAY = 6  # datetime.weekday(): Sunday, UTC
 # listed rather than inferred so that a family silently falling out of the
 # matrix fails --self-test instead of quietly skipping CI.
 UNBUILT_FAMILIES = {
-    ("br-ext-chip-sigmastar", "infinity3"),
+    ("br-ext-chip-grainmedia", "gm8126"),
     ("br-ext-chip-ti", "dm36x"),
 }
 
-# Packages no board in ALL_BOARDS builds: enabled only by the 29 defconfigs the
+# Packages no board in ALL_BOARDS builds: enabled only by the defconfigs the
 # matrix leaves out, or by the variants that live in OpenIPC/builder. Frozen so
 # that a package dropping off the matrix is a --self-test failure rather than a
 # silent narrowing. This list is only ever read by --self-test: changes to these
@@ -309,35 +363,23 @@ UNBUILT_FAMILIES = {
 # package that left the matrix, not one that left the tree.
 #
 # waybeam is unbuildable by construction here rather than merely unselected: it
-# depends on !BR2_PACKAGE_MAJESTIC, and every sigmastar defconfig in ALL_BOARDS
-# sets BR2_PACKAGE_MAJESTIC=y, because both drive the same sensor and encoder.
-# The same exclusion holds downstream, so it is selected nowhere at all: every
-# OpenIPC/builder defconfig that selects wifibroadcast-ng also sets
-# BR2_PACKAGE_MAJESTIC=y, and no defconfig in either tree sets
-# BR2_PACKAGE_WAYBEAM=y. The symbol appears only where it is defined, in
-# general/package/waybeam/Config.in, and in this comment. The line this replaces
-# claimed builder's FPV variants selected it, which sent a contributor debugging
-# an FPV OSD fault (#2395) after a waybeam log file that no shipped image
-# writes. A defconfig with Majestic off, mainline or downstream, would take it
-# off this list.
+# depends on !BR2_PACKAGE_MAJESTIC, and every defconfig in ALL_BOARDS on a
+# family it supports (sigmastar Infinity6E, hi3516cv6xx) sets
+# BR2_PACKAGE_MAJESTIC=y, because both drive the same sensor and encoder. No
+# defconfig in this tree sets BR2_PACKAGE_WAYBEAM=y. Downstream it is selected:
+# OpenIPC/builder's ssc338q_waybeam_generic (builder#185) is wfb-ng with waybeam
+# in place of Majestic, and a hi3516cv6xx waybeam device is to follow the cv610
+# arm (#2860). Those builds are builder's CI, not this matrix. An earlier version
+# of this note claimed builder's FPV variants selected it while no image did,
+# which sent a contributor debugging an FPV OSD fault (#2395) after a waybeam
+# log file that no shipped image wrote -- so check builder before trusting
+# either claim. A mainline defconfig with Majestic off would take it off this
+# list.
 #
 # usb-dual-role is here for the ordinary reason: it needs a device tree that
 # wires dwc3 as dual-role and a kernel built with CONFIG_USB_DWC3_DUAL_ROLE,
 # which no defconfig in ALL_BOARDS has. OpenIPC/builder's gk7205v200_otg_generic
 # selects it. A mainline dual-role defconfig would take it off this list.
-#
-# wpa_supplicant-openipc is here because no board in this tree selects it on
-# purpose. It is the WPA3-SAE supplicant (#2449); the camera that wants it is
-# OpenIPC/builder's ssc377_lite_tp-link-tapo-c120, and the generic ssc377_lite
-# ships no Wi-Fi driver to use it with, so flipping a mainline board to it
-# would spend flash on a radio that is not there. A mainline board with a
-# driver choosing it would take it off this list.
-#
-# anyka-osdrv-ak3918av130 is selected only by ak3918av130_lite, which is in
-# UNBUILT_BOARDS: its prebuilt SDK modules are matched to the kernel by
-# vermagic and a struct-layout probe, not by a boot (see its .mk). It leaves
-# this list when that board joins ALL_BOARDS, which waits for those modules
-# to have run on an AV130 camera.
 #
 # exfat-nofuse-openipc is the exFAT module for the 3.x kernels that
 # exfat-openipc does not build on. Its only user is OpenIPC/builder's
@@ -352,22 +394,29 @@ UNBUILT_FAMILIES = {
 # HM202 (SSC325); builder's per-device resetd scripts (t23 Jooan and LSC,
 # Lenovo Snowman) do the same job, each from a copy of its own. A mainline
 # board with a button in a gpio.conf would take it off this list.
+#
+# novatek-osdrv-nt9832x is the NT9832x SDK's prebuilt HDAL modules, which
+# nt98321_lite and nt98323_lite loaded until opennovatek's open ones took
+# their place; kept, unbuilt, to compare the two on a board.
 NOT_BUILT = {
     "adaptive-link", "aic8800-openipc",
-    "anyka-osdrv-ak3918av130",
     "aura-httpd", "baresip-openipc", "comgt", "exfat-nofuse-openipc", "f2fs-tools-openipc", "faceter-agent",
     "faceter-detector", "fdk-aac-openipc", "ffmpeg-openipc", "gdbserver-lite",
-    "go2rtc", "herald", "hisi-gpio", "i2c-telemetry",
+    "go2rtc", "grainmedia-osdrv-gm8126", "herald", "hisi-gpio", "i2c-telemetry",
     "jsonfilter", "libhv-openipc", "libre-openipc", "libsrt-openipc",
     "matter",
     "mavfwd", "mdnsd-openipc", "mini", "mqtt-bot", "msposd", "n3n-openipc", "nabto",
-    "netblink", "node-exporter", "ntfy", "onvif-simple-server", "openipc-nfs-root",
+    "netblink", "node-exporter", "novatek-osdrv-nt9832x", "ntfy", "onvif-simple-server",
+    "openipc-nfs-root",
     "osd-openipc", "reset-button", "rtl8188eus-openipc", "rtl8192eu-openipc",
-    "rtl8811cu-openipc",
-    "rtl8812au", "rtl8812au-openipc", "rtl88x2eu-openipc", "rtw-hostapd", "rubyfpv",
+    # rtl8733bu: ssc338q ultimate dropped it to fit the NPU models in 16M of
+    # NOR, and no other board selects it; kept, unbuilt, as the USB Wi-Fi
+    # drivers beside it are.
+    "rtl8733bu-openipc", "rtl8811cu-openipc",
+    "rtl8812au", "rtl8812au-openipc", "rtl88x2cu-openipc", "rtl88x2eu-openipc", "rtw-hostapd", "rubyfpv",
     "siproxd-openipc", "ssv615x-openipc", "ssv635x-openipc", "txw8301-openipc",
     "uqmi-openipc", "usb-dual-role", "vdec-openipc", "venc-openipc",
-    "w1-ds18b20", "waybeam", "wpa_supplicant-openipc",
+    "w1-ds18b20", "waybeam",
     "webface",
     "webrtc-audio-processing-openipc", "wifibroadcast-ng", "wq9001", "yaml-cli-multi",
 }
@@ -379,7 +428,13 @@ NOT_BUILT = {
 # Buildroot by `make toolchain`, and legacy nests another package tree. None has
 # a Config.in, so the "no symbols -> widen" rule already covers them;
 # --self-test pins that so a Config.in appearing in one is noticed.
-PACKAGE_NON_PACKAGES = {"all-patches", "all-patches-neo", "busybox", "gcc", "legacy"}
+# all-patches-nokernel is all-patches without linux/, as symlinks, for boards
+# whose kernel is not an OpenIPC/linux tree (rk35xx: Rockchip's 6.1, where
+# linux/0010's scripts/mkcompile_h hunk does not apply), and its own linux/
+# with that kernel tarball's hash; --self-test keeps it in step with
+# all-patches.
+PACKAGE_NON_PACKAGES = {"all-patches", "all-patches-neo", "all-patches-nokernel",
+                        "busybox", "gcc", "legacy"}
 
 # LICENSE and README are anchored to a whole filename. Unanchored they would
 # also match LICENSES/vendor.txt and READMEgenerator.c, dropping real code into
@@ -540,8 +595,9 @@ class Tree:
         else:
             architecture = "arm"
         # UBI vs squashfs decides which images `make repack` emits and so which
-        # of build.yml's `find output/images -name openipc*no{r,and}*` fires.
-        rootfs = ",".join(kind for kind in ("CPIO", "SQUASHFS", "UBI")
+        # of build.yml's `find output/images -name openipc*no{r,and}*` fires;
+        # EXT2 is the SD card package (openipc.<soc>-sd-<variant>.tgz).
+        rootfs = ",".join(kind for kind in ("CPIO", "SQUASHFS", "UBI", "EXT2")
                           if re.search(rf"^BR2_TARGET_ROOTFS_{kind}=y", body, re.M))
         return {
             "vendor:" + path[len(self.root) + 1:].split(os.sep)[0][len("br-ext-chip-"):],
@@ -630,8 +686,12 @@ def classify(tree, changed, labels=(), event="pull_request", draft=False,
         return _decision(list(tree.built), True, reason=f"{FULL_LABEL} label set")
 
     # On a pull request the full matrix is the nightly one: a change that
-    # widens leaves the weekly boards to their weekly run.
+    # widens leaves the weekly boards to their weekly run. A weekly board this
+    # pull request adds to the matrix is the exception: nothing has built it
+    # yet, so it is built here rather than first on a Sunday.
     full = list(tree.nightly)
+    if base_boards is not None and f".github/scripts/{SELECTOR}" in changed:
+        full += [b for b in tree.weekly if b not in base_boards]
 
     if draft:
         return _decision([], False, reason="draft pull request")
@@ -928,6 +988,27 @@ def self_test():
         elif not reason.strip():
             problems.append(f"{board} is in UNBUILT_BOARDS with no reason given")
 
+    # 2c. all-patches-nokernel links every all-patches/<pkg> but linux.
+    base = f"{REPO_ROOT}/general/package"
+    want = {d for d in os.listdir(f"{base}/all-patches")
+            if d != "linux" and os.path.isdir(f"{base}/all-patches/{d}")}
+    #     Its own linux/ holds the kernel tarball's hash only, no patch.
+    have, odd = set(), []
+    for d in os.listdir(f"{base}/all-patches-nokernel"):
+        p = f"{base}/all-patches-nokernel/{d}"
+        if os.path.islink(p) and os.readlink(p) == f"../all-patches/{d}":
+            have.add(d)
+        elif d == "linux" and not os.path.islink(p) and os.path.isdir(p) and \
+                os.listdir(p) == ["linux.hash"]:
+            continue
+        else:
+            odd.append(d)
+    if want != have or odd:
+        problems.append(
+            f"general/package/all-patches-nokernel/ must link ../all-patches/<pkg> for "
+            f"every package but linux (linux/ holds linux.hash only): missing "
+            f"{sorted(want - have)}, extra {sorted((have - want) | set(odd))}")
+
     # 3. Same contract for packages. This is the check that catches a defconfig
     #    or a _DEPENDENCIES edit quietly taking a package out of the matrix.
     for path in sorted(glob.glob(f"{REPO_ROOT}/general/package/*/")):
@@ -1016,20 +1097,20 @@ def self_test():
         (["general/package/hisilicon-osdrv-hi3516ev200/files/script/load_hisilicon"],
          8, "osdrv narrows to its family"),
         (["general/package/hisilicon-opensdk/hisilicon-opensdk.mk"],
-         49, "opensdk spans HiSilicon and Goke"),
+         59, "opensdk spans HiSilicon and Goke"),
         (["general/package/goke-osdrv-gk7205v200/Config.in"], 7, "goke osdrv"),
         (["general/package/hisilicon-osdrv-hi3520dv200/files/script/load_hisilicon"],
          1, "single-board osdrv"),
         # The two edge kinds the closure depends on. uclibc-compat is reached
         # through a .mk _DEPENDENCIES line from the three hi3516cv100 boards
-        # (gk7206v100 selects it too, the fourth), and sigmastar-osdrv-sensors
+        # and hi3521v100 (gk7206v100 selects it too, the fifth), and sigmastar-osdrv-sensors
         # only through a Config.in select; either kind missing drops the count.
         (["general/package/uclibc-compat/src/uclibc-compat-static.c"],
-         4, "reached via .mk _DEPENDENCIES"),
+         5, "reached via .mk _DEPENDENCIES"),
         (["general/package/sigmastar-osdrv-sensors/Config.in"],
-         24, "reached via Config.in select"),
+         25, "reached via Config.in select"),
         # Shared packages narrow too, just barely.
-        (["general/package/majestic/majestic.mk"], 102, "majestic is nearly everywhere"),
+        (["general/package/majestic/majestic.mk"], 122, "majestic is nearly everywhere"),
         # Board configs and kernel configs.
         (["br-ext-chip-goke/configs/gk7205v200_lite_defconfig"], 1, "one defconfig"),
         (["br-ext-chip-hisilicon/board/hi3516ev200/hi3516ev300.generic.config"],
@@ -1103,12 +1184,15 @@ def self_test():
         ([".github/workflows/qodo-gate.yml"], 0, "review gate never builds"),
         ([".github/workflows/issue-labeler.yml"], 0, "the issue labeller never builds"),
         ([".github/workflows/stale-approvals.yml"], 0, "the run pruner never builds"),
+        ([".github/workflows/pr-merged.yml"], 0, "the merged-PR canceller never builds"),
         ([".github/scripts/lint-issue-forms.py"], 0, "the issue-form linter never builds"),
         ([".github/ISSUE_TEMPLATE/config.yml"], 0, "issue templates never build"),
         ([".github/ISSUE_TEMPLATE/1-bug.yml"], 0, "an issue form never builds"),
         ([".github/scripts/test_sysupgrade.sh"], 0, "shell-tests fixture"),
         ([".github/scripts/test_check_mac.sh"], 0, "shell-tests: MAC derivation"),
         ([".github/scripts/test_crashlog.sh"], 0, "shell-tests: crash log capture"),
+        ([".github/scripts/test_failsafe_log.sh"], 0, "shell-tests: failed-boot log"),
+        ([".github/scripts/test_bootcount_clear.sh"], 0, "shell-tests: boot counter clear"),
         ([".github/scripts/test_majestic_supervise.sh"], 0, "shell-tests: majestic supervisor"),
         ([".github/scripts/test_strip_shell_comments.sh"], 0, "shell-tests: stripper"),
         ([".github/scripts/test_automount.sh"], 0, "shell-tests: automount"),
@@ -1117,6 +1201,7 @@ def self_test():
         ([".github/scripts/test_network_failover.sh"], 0, "shell-tests: network failover"),
         ([".github/scripts/test_init_overlay.sh"], 0, "shell-tests: init overlay"),
         ([".github/workflows/toolchain-asan.yml"], 0, "ASan toolchain is dispatch-only"),
+        ([".github/workflows/toolchain-aarch64.yml"], 0, "aarch64 toolchain is dispatch-only"),
         ([".github/workflows/vendor-abi.yml"], 0, "the advisory ABI audit"),
         ([".github/workflows/lint.yml"], 0, "the workflow linter never builds"),
         ([".github/scripts/lint-workflow-shell.py"], 0, "its script"),
@@ -1132,7 +1217,7 @@ def self_test():
         (["LICENSES/vendor.txt"], full, "LICENSES/ is not the licence file"),
         (["READMEgenerator.c"], full, "README prefix is not a readme"),
         (["general/package/majestic/README.md"],
-         102, "markdown inside a package is that package"),
+         122, "markdown inside a package is that package"),
         (["br-ext-chip-hisilicon/board/hi3516ev200/NOTES.md"],
          8, "markdown inside a board dir is that family"),
         (["general/scripts/pr_compliance_checklist.yaml"],
@@ -1161,6 +1246,10 @@ def self_test():
     if len(classify(tree, selector + ["general/overlay/etc/passwd"],
                     base_boards=set(tree.built))["rows"]) != full:
         problems.append("selector edit plus an overlay file must still widen")
+    added = set(tree.built) - {WEEKLY_BOARDS[0]}
+    if set(classify(tree, selector + ["general/overlay/etc/passwd"],
+                    base_boards=added)["rows"]) != set(tree.nightly) | {WEEKLY_BOARDS[0]}:
+        problems.append("a widening PR that adds a weekly board must build it too")
     # 5c. A change to the package index made only of source lines builds the
     #     boards enabling those packages plus the smoke set; anything else in
     #     it, or a diff we could not read, widens.

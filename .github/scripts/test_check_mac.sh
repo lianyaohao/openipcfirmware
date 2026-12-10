@@ -42,15 +42,19 @@ T()   { local exp="$1" act="$2" desc="$3"
 # ---------------------------------------------------------------------------
 SB=$(mktemp -d)
 trap 'rm -rf "$SB"' EXIT
-mkdir -p "$SB/bin" "$SB/etc" "$SB/proc" "$SB/sys/class/net/eth0"
+mkdir -p "$SB/bin" "$SB/etc" "$SB/proc" "$SB/dev" "$SB/sys/class/net/eth0"
 : > "$SB/proc/cmdline"
 
 sed -e "s|^ETHADDR_FILE=/etc/ethaddr|ETHADDR_FILE=$SB/etc/ethaddr|" \
     -e "s|\"/sys/class/net/|\"$SB/sys/class/net/|g" \
     -e "s|/proc/cmdline|$SB/proc/cmdline|g" \
+    -e "s|/proc/mtd|$SB/proc/mtd|g" \
+    -e "s|\"/dev/\\\$part\"|\"$SB/dev/\\\$part\"|g" \
     -e "s|/dev/urandom|\${URANDOM:-/dev/urandom}|g" \
     "$SRC" > "$SB/bin/extutils"
 chmod +x "$SB/bin/extutils"
+grep -q "\"$SB/dev/\\\$part\"" "$SB/bin/extutils" ||
+    { echo "FAIL sandbox rewrite missed the factory partition read — fix this test"; exit 1; }
 grep -q "^ETHADDR_FILE=$SB/etc/ethaddr" "$SB/bin/extutils" ||
     { echo "FAIL sandbox rewrite missed ETHADDR_FILE — the store moved, fix this test"; exit 1; }
 
@@ -80,7 +84,7 @@ sed -i "/^$1=/d" "$UENV" 2>/dev/null
 exit 0'
 
 # A reboot is a test failure in itself: #1147 rebooted after writing the MAC,
-# and at S30 -- before S40network -- it never had to.
+# and it runs before S40network brings eth0 up, so it never had to.
 stub reboot 'echo "reboot $*" >> "$SB/reboot.log"; exit 0'
 
 stub ipcinfo '
@@ -98,6 +102,7 @@ export UENV SETENV_LOG SB
 KERNEL_MAC=6e:5f:91:50:47:a0
 reset_camera() {
     : > "$UENV"; : > "$SETENV_LOG"; rm -f "$SB/etc/ethaddr" "$SB/reboot.log"
+    : > "$SB/proc/mtd"; rm -f "$SB/dev/mtd"*
     echo "$KERNEL_MAC" > "$SB/sys/class/net/eth0/address"
     printf 'console=ttyAMA0,115200 root=/dev/mtdblock3\n' > "$SB/proc/cmdline"
     unset STUB_XM_MAC STUB_FLASH STUB_SETENV_RC
@@ -116,7 +121,7 @@ assert_repaired() {
         *) bad "$desc -- want an address starting '$want_prefix', got '$stored'" ;;
     esac
     [ "$stored" = "$(env_mac)" ] || bad "$desc -- get_mac '$stored' disagrees with the env '$(env_mac)'"
-    [ -f "$SB/reboot.log" ] && bad "$desc -- rebooted; S30 runs before S40network, it must not need to"
+    [ -f "$SB/reboot.log" ] && bad "$desc -- rebooted; it runs before eth0 is up, it must not need to"
     return 0
 }
 
@@ -132,6 +137,19 @@ T "bc:24:11:aa:bb:cc" "$(env_mac)" "a real vendor MAC is left alone"
 T "0" "$(setenv_runs)" "...and nothing is written to the environment"
 T "bc:24:11:aa:bb:cc" "$(get_mac eth0)" "...and get_mac reports it"
 
+# A camera with no Ethernet at all (Wi-Fi only) has no eth0 to give an
+# address, so even an empty environment must not cause a write.
+reset_camera
+rm -rf "$SB/sys/class/net/eth0"
+check_mac >/dev/null
+T "0" "$(setenv_runs)" "no eth0: nothing is written to the environment"
+T "" "$(cat "$SB/etc/ethaddr" 2>/dev/null)" "...nor to /etc/ethaddr"
+# A modular Ethernet driver (ak_eth on the Anyka AV100 and AV130) makes eth0
+# only once S35modules has run, and the repair must still happen then.
+mkdir -p "$SB/sys/class/net/eth0"
+echo "$KERNEL_MAC" > "$SB/sys/class/net/eth0/address"
+check_mac >/dev/null; assert_repaired "eth0 made by a module: the repair runs once it exists" "02:"
+
 # The #2405 case: a full image carries no environment.
 reset_camera
 check_mac >/dev/null
@@ -140,7 +158,9 @@ T "1" "$(setenv_runs)" "...with exactly one environment write"
 
 # The placeholder, in both the shape u-boot bakes in and the shape found in the
 # lab. :88 is the whole reason this matches a prefix and not a literal.
-for ph in 00:00:23:34:45:66 00:00:23:34:45:88 00:00:23:34:45:01 00:00:23:34:45:ff; do
+# 10:20:30:40:50:60 is Fullhan u-boot's, kept when OpenIPC is installed over
+# stock (a Vatilon PB1, two FH8626V100 cameras).
+for ph in 00:00:23:34:45:66 00:00:23:34:45:88 00:00:23:34:45:01 00:00:23:34:45:ff 10:20:30:40:50:60; do
     reset_camera
     echo "ethaddr=$ph" > "$UENV"
     check_mac >/dev/null
@@ -179,6 +199,43 @@ reset_camera
 STUB_XM_MAC="Nothing found." check_mac >/dev/null
 assert_repaired "junk from the flash scan is rejected" "02:"
 
+# Fullhan's factory block: the last 64 KiB as a "factory" partition, the
+# product info at +0xF000 (magic 0x12345678, little endian), the MAC at +0x0C.
+factory_part() { # <size hex> <magic hex> <mac hex, 12 digits>
+    printf 'dev:    size   erasesize  name\nmtd5: %s 00001000 "factory"\n' "$1" > "$SB/proc/mtd"
+    { head -c 61440 /dev/zero | tr '\0' '\377'
+      printf "$(echo "$2" | sed 's/../\\x&/g')"; printf '\x00\x00\x00\x00\x01\x00\x00\x00'
+      printf "$(echo "$3" | sed 's/../\\x&/g')"
+      head -c 4074 /dev/zero; } > "$SB/dev/mtd5"
+}
+
+reset_camera
+echo "ethaddr=10:20:30:40:50:60" > "$UENV"
+factory_part 00010000 78563412 f63a8015e584
+check_mac >/dev/null
+T "f6:3a:80:15:e5:84" "$(env_mac)" "Fullhan: the factory block's MAC replaces the placeholder"
+
+reset_camera
+factory_part 00010000 12345678 f63a8015e584
+check_mac >/dev/null
+assert_repaired "Fullhan: a factory partition without the magic is not read" "02:"
+
+reset_camera
+factory_part 00010000 78563412 102030405060
+check_mac >/dev/null
+assert_repaired "Fullhan: a factory MAC that is the placeholder is rejected" "02:"
+
+reset_camera
+factory_part 00020000 78563412 f63a8015e584
+check_mac >/dev/null
+assert_repaired "Fullhan: a factory partition of another size is not read" "02:"
+
+reset_camera
+factory_part 00010000 78563412 f63a8015e584
+echo "ethaddr=bc:24:11:aa:bb:cc" > "$UENV"
+check_mac >/dev/null
+T "bc:24:11:aa:bb:cc" "$(env_mac)" "Fullhan: an address of the camera's own is not replaced by the factory one"
+
 echo "=== Part 1b: the address it mints ==="
 
 reset_camera; check_mac >/dev/null; first=$(env_mac)
@@ -194,7 +251,7 @@ octet=$(printf '%d' "0x${first%%:*}")
     bad "generated address $first is multicast"
 
 # A kernel whose CRNG is not ready yet blocks the read. A FIFO nobody writes
-# to blocks the same way, at open(). The mint must neither hang the boot (S30
+# to blocks the same way, at open(). The mint must neither hang the boot (it
 # runs ahead of the network) nor come back empty.
 mkfifo "$SB/urandom-blocked"
 reset_camera
@@ -299,6 +356,9 @@ reset_camera
 echo "ethaddr=bc:24:11:aa:bb:cc" > "$UENV"
 set_mac 00:00:23:34:45:66 >/dev/null 2>&1
 T "1" "$?" "set_mac refuses the shared placeholder"
+T "bc:24:11:aa:bb:cc" "$(env_mac)" "...and stores nothing"
+set_mac 10:20:30:40:50:60 >/dev/null 2>&1
+T "1" "$?" "set_mac refuses Fullhan u-boot's shared address"
 T "bc:24:11:aa:bb:cc" "$(env_mac)" "...and stores nothing"
 
 set_mac zz:zz:zz:zz:zz:zz >/dev/null 2>&1
@@ -422,6 +482,19 @@ for f in general/overlay/etc/network/interfaces.d/eth0 general/overlay/etc/init.
         bad "$f no longer routes through get_mac"
 done
 
+# check_mac decides "no Ethernet" from eth0 being absent, so it must run after
+# S35modules has loaded any Ethernet driver built as a module: from S40network,
+# before anything brings eth0 up, and from no script ordered ahead of it.
+s40=general/overlay/etc/init.d/S40network
+start=$(sed -n '/^start() {/,/^}/p' "$s40" | grep -v '^[[:space:]]*#')
+case "$start" in
+    *check_mac*ifup*) ok "S40network runs check_mac before it brings an interface up" ;;
+    *) bad "S40network's start no longer runs check_mac ahead of ifup" ;;
+esac
+early=$(grep -lw check_mac general/overlay/etc/init.d/S[0-3]* 2>/dev/null | grep -v '/S3[5-9]' || true)
+[ -z "$early" ] && ok "no init script ahead of S35modules runs check_mac" ||
+    bad "check_mac runs before S35modules, so a modular eth0 is not there yet: $early"
+
 # extutils dispatches on $0; an applet with no symlink is dead code, which is
 # exactly what set_mac was before this.
 for applet in check_mac get_mac set_mac; do
@@ -432,7 +505,7 @@ done
 # Comments stripped first: the arm's own comment explains that it used to
 # reboot, and a naive grep reads that as the reboot coming back.
 if sed -n '/^\tcheck_mac)/,/^\t;;/p' "$SRC" | grep -v '^[[:space:]]*#' | grep -qw reboot; then
-    bad "check_mac reboots again -- S30 runs before S40network, it does not need to"
+    bad "check_mac reboots again -- it runs before eth0 is up, it does not need to"
 else
     ok "check_mac does not reboot"
 fi

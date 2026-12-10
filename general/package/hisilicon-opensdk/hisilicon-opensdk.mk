@@ -5,7 +5,7 @@
 ################################################################################
 
 HISILICON_OPENSDK_SITE = $(call github,openipc,openhisilicon,$(HISILICON_OPENSDK_VERSION))
-HISILICON_OPENSDK_VERSION = 5f734e7a9fde7114680abd1327633b5555c4815c
+HISILICON_OPENSDK_VERSION = 3a6a4591fb2b422ef5954748303e379f0ee7b9ba
 
 HISILICON_OPENSDK_LICENSE = GPL-3.0
 HISILICON_OPENSDK_LICENSE_FILES = LICENSE
@@ -32,8 +32,29 @@ endif
 ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3520DV200),y)
 HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3520dv200
 endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3521A),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3521a
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3531A),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3531a
+endif
 ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3536DV100),y)
 HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3536dv100
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3521DV100),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3521dv100
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3536CV100),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3536cv100
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3536V100),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3536v100
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3535),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3535
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3521V100),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3521v100
 endif
 ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3516CV6XX),y)
 HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3516cv6xx
@@ -82,13 +103,21 @@ endif
 
 # XMedia (gk7205v500 family): the SDK ships two prebuilt module sets that are
 # not interchangeable. GK7201V200 is a V200-class die (chip id 0x72010200);
-# the V500 set gets it as far as the ISP and no further (#2464).
+# the V500 set gets it as far as the ISP and no further (#2464). GK7201V300
+# (0x72010300) is the same die under another version code.
 ifeq ($(OPENIPC_SOC_FAMILY),gk7205v500)
-ifeq ($(OPENIPC_SOC_MODEL),gk7201v200)
+ifneq ($(filter gk7201v200 gk7201v300,$(OPENIPC_SOC_MODEL)),)
 HISILICON_OPENSDK_MODULE_MAKE_OPTS += XM_SET=V200
 else
 HISILICON_OPENSDK_MODULE_MAKE_OPTS += XM_SET=V500
 endif
+endif
+
+# hi3521a family: the Hi3531A builds on its kernel, but is a die of its own;
+# hi3521a.kbuild gives it only the source drivers that fit it, and none of
+# the Hi3521A's relinked MPP modules.
+ifeq ($(OPENIPC_SOC_FAMILY),hi3521a)
+HISILICON_OPENSDK_MODULE_MAKE_OPTS += HI3521A_DIE=$(if $(filter hi3531a,$(OPENIPC_SOC_MODEL)),hi3531a,hi3521a)
 endif
 
 ifeq ($(OPENIPC_SOC_FAMILY),hi3516ev200)
@@ -125,8 +154,29 @@ define HISILICON_OPENSDK_BUILD_CMDS
 endef
 endif
 # hi3536dv100 is kernel-only too: the SDK has no userspace source, and its
-# libraries ship from hisilicon-osdrv-hi3536dv100.
-ifeq ($(OPENIPC_SOC_FAMILY),hi3536dv100)
+# libraries ship from hisilicon-osdrv-hi3536dv100. hi3521dv100 and hi3536cv100
+# likewise, from their hisilicon-osdrv packages.
+ifneq ($(filter hi3536dv100 hi3521dv100 hi3536cv100,$(OPENIPC_SOC_FAMILY)),)
+define HISILICON_OPENSDK_BUILD_CMDS
+	@:
+endef
+endif
+# hi3521a is kernel-only as well: its SDK has no userspace source.
+ifeq ($(OPENIPC_SOC_FAMILY),hi3521a)
+define HISILICON_OPENSDK_BUILD_CMDS
+	@:
+endef
+endif
+# hi3536v100 (Hi3536 V100, not DV100) is kernel-only as well: its libraries
+# ship from hisilicon-osdrv-hi3536v100.
+ifeq ($(OPENIPC_SOC_FAMILY),hi3536v100)
+define HISILICON_OPENSDK_BUILD_CMDS
+	@:
+endef
+endif
+# hi3535 and hi3521v100 are kernel-only as well: their SDKs have no userspace
+# source, and the libraries ship from their hisilicon-osdrv packages.
+ifneq ($(filter hi3535 hi3521v100,$(OPENIPC_SOC_FAMILY)),)
 define HISILICON_OPENSDK_BUILD_CMDS
 	@:
 endef
@@ -249,6 +299,7 @@ HISILICON_OPENSDK_SENSORS_hi3516cv200 = \
 	aptina_9m034/libsns_9m034 \
 	aptina_ar0230/libsns_ar0230 \
 	ar0130/libsns_ar0130 \
+	galaxycore_gc2053/libsns_gc2053 \
 	omnivision_ov2710/libsns_ov2710 \
 	omnivision_ov2718/libsns_ov2718 \
 	omnivision_ov9712/libsns_ov9712 \
@@ -266,6 +317,7 @@ HISILICON_OPENSDK_SENSORS_hi3516cv200 = \
 	sony_imx222/libsns_imx222
 HISILICON_OPENSDK_SENSORS_hi3516cv6xx = \
 	cvsens_cv2003/libsns_cv2003 \
+	galaxycore_gc2063/libsns_gc2063 \
 	galaxycore_gc4023/libsns_gc4023 \
 	galaxycore_gc4653/libsns_gc4653 \
 	imagedesign_mis20s1/libsns_mis20s1 \
@@ -274,8 +326,13 @@ HISILICON_OPENSDK_SENSORS_hi3516cv6xx = \
 	smart_sc4336p/libsns_sc4336p \
 	smart_sc450ai/libsns_sc450ai \
 	smart_sc500ai/libsns_sc500ai \
+	smart_sc850sl/libsns_sc850sl \
 	sony_imx335/libsns_imx335 \
+	sony_imx415/libsns_imx415 \
 	sony_imx662/libsns_imx662 \
+	sony_imx664/libsns_imx664 \
+	sony_imx675/libsns_imx675 \
+	sony_imx678/libsns_imx678 \
 	superpix_sp2308/libsns_sp2308 \
 	visemi_vs4388/libsns_vs4388
 HISILICON_OPENSDK_SENSORS_hi3519dv500 = \
@@ -302,28 +359,78 @@ HISILICON_OPENSDK_SENSORS_gk7205v500 = \
 # registers, which the 8MB lite rootfs has room for. All 52 build; add one
 # here when a board carries it.
 HISILICON_OPENSDK_SENSORS_gk7206v100 = \
-	galaxycore_gc2053/libsns_gc2053 \
-	galaxycore_gc2083/libsns_gc2083 \
-	galaxycore_gc4653/libsns_gc4653 \
-	galaxycore_gc4663/libsns_gc4663 \
 	smartsens_sc200ai/libsns_sc200ai \
 	smartsens_sc3338/libsns_sc3338 \
 	smartsens_sc4336/libsns_sc4336 \
 	smartsens_sc4336p/libsns_sc4336p \
 	smartsens_sc450ai/libsns_sc450ai \
-	smartsens_sc500ai/libsns_sc500ai \
-	sony_imx307/libsns_imx307
+	smartsens_sc465sl/libsns_sc465sl \
+	smartsens_sc500ai/libsns_sc500ai
 HISILICON_OPENSDK_SENSORS = $(HISILICON_OPENSDK_SENSORS_$(OPENIPC_SOC_FAMILY))
+
+# gk7206v100's AI noise reduction networks, which the ISP runs on the NPU:
+# the SDK's own, kept beside each sensor driver as ainr_<W>x<H>.xmm and
+# installed as /usr/share/aiisp/<sensor>/ainr_<W>x<H>.xmm (about 190 KB each
+# in the squashfs). Only the sensors measured on a camera; add one here once
+# it has been.
+HISILICON_OPENSDK_AINR_gk7206v100 = \
+	smartsens_sc465sl:sc465sl:ainr_2560x1440
+
+# SC2315E on hi3516ev200 builds from openhisilicon's smart_sc2315e, the source
+# of the libsns_sc2315e.so hisilicon-osdrv-hi3516ev200 used to carry as a
+# binary. That binary wrote two words past its sensor state on every
+# frame-rate set and could crash the streamer when the pipeline restarted
+# (openhisilicon#306). Added here, per family, rather than to the list above:
+# gk7205v200 takes that list whole and installs from its own sensor tree,
+# which has no sc2315e.
+ifeq ($(OPENIPC_SOC_FAMILY),hi3516ev200)
+HISILICON_OPENSDK_SENSORS += smart_sc2315e/libsns_sc2315e
+endif
+
+# GK7201V200 (XM72010200) boards carry the SP2308 (chip ID 0x5302, sold as
+# OS02M10), whose V4 driver builds from sensor/hi3516ev200 like the rest of
+# the family's (OpenIPC/builder#248). Added for this die only: gk7205v500_lite
+# keeps its fixed 5120 KB rootfs slot with 8 KB left, while gk7201v200_lite
+# already ships the split package with room to spare (~13 KB compressed).
+ifeq ($(OPENIPC_SOC_MODEL),gk7201v200)
+HISILICON_OPENSDK_SENSORS += superpix_sp2308/libsns_sp2308
+endif
+
+# GK7201V300 (XM72010300) robot cameras (IPC_GK7201V300_G2-WR-V) carry a
+# JX-H63P on I2C0 at 0x80, one MIPI lane, 1280x720 from 27 MHz -- the mode
+# soi_h63 drives.
+ifeq ($(OPENIPC_SOC_MODEL),gk7201v300)
+HISILICON_OPENSDK_SENSORS += soi_h63/libsns_h63
+endif
 
 # hi3516cv6xx_lite is an 8 MB NOR part with a 5120 KB squashfs slot, and master
 # already fills 5119.32 KB of it (CI run 39116182919: "0KB left"). The IMX335
 # module is ~20 KB compressed and does not fit; 5 MP also needs osmem=64M, which
 # rules out most lite-class cv610 boards. hi3516cv6xx_ultimate is 16 MB and had
 # ~1.1 MB spare, so it keeps the sensor. IMX662 is held to ultimate for the same
-# room. Filtered here, at selection time, so an image and its sysupgrade payload
-# stay in step; a finalize-hook rm -f would not.
+# room. GC2063, SC850SL, IMX415, IMX664, IMX675 and IMX678, recovered from a
+# SIP-K662C6S module's firmware, are held to ultimate too: lite has nothing
+# left for them. Filtered here, at selection time, so an image and its
+# sysupgrade payload stay in step; a finalize-hook rm -f would not.
 ifeq ($(OPENIPC_SOC_MODEL)/$(OPENIPC_VARIANT),hi3516cv6xx/lite)
-HISILICON_OPENSDK_SENSORS := $(filter-out sony_imx335/libsns_imx335 sony_imx662/libsns_imx662,$(HISILICON_OPENSDK_SENSORS))
+HISILICON_OPENSDK_SENSORS := $(filter-out sony_imx335/libsns_imx335 sony_imx662/libsns_imx662 \
+	galaxycore_gc2063/libsns_gc2063 smart_sc850sl/libsns_sc850sl \
+	sony_imx415/libsns_imx415 sony_imx664/libsns_imx664 \
+	sony_imx675/libsns_imx675 sony_imx678/libsns_imx678,$(HISILICON_OPENSDK_SENSORS))
+endif
+
+# waybeam on hi3516cv6xx ships its own IMX662 plugin, built from the waybeam
+# tree, and its backend dlopens it from /usr/lib/cv610 rather than from
+# /usr/lib/sensors: that plugin drives the sensor clock from the mode the
+# backend picked, while this one assumes a fixed 37.125 MHz and refuses
+# anything above 90 fps. The copy here would be dead weight on a waybeam image
+# (majestic cannot be selected alongside it), so filter it out at selection
+# time, the same way the lite branch above does. IMX335 is untouched: waybeam
+# has no copy of it, and its backend dlopens this one.
+ifeq ($(OPENIPC_SOC_FAMILY),hi3516cv6xx)
+ifeq ($(BR2_PACKAGE_WAYBEAM),y)
+HISILICON_OPENSDK_SENSORS := $(filter-out sony_imx662/libsns_imx662,$(HISILICON_OPENSDK_SENSORS))
+endif
 endif
 
 # fpv variant on V4 (hi3516ev200 + gk7205v200): restrict to the high-fps
@@ -604,10 +711,10 @@ HISILICON_OPENSDK_XM_MODS = acodec adec aenc ai aio ao base chnl h264e h265e \
 	isp isp_sensor_i2c isp_sensor_spi ive jpege mipi_rx osal rc rgn sys \
 	sysconfig vedu venc vgs vi vpss wdt
 # Every V500-set die (GK7205V500/V510/V530, GK7202V330) has the NPU, which
-# GK7201V200 lacks. Its driver (open_npu) and libxmedia_npu.so are built from
+# GK7201V200/V300 lack. Its driver (open_npu) and libxmedia_npu.so are built from
 # source; ultimate images get the library, beside the SDK's libxmedia_cl.so
 # and libxmedia_ai.so that goke-osdrv-gk7205v500 installs.
-ifneq ($(OPENIPC_SOC_MODEL),gk7201v200)
+ifeq ($(filter gk7201v200 gk7201v300,$(OPENIPC_SOC_MODEL)),)
 HISILICON_OPENSDK_XM_MODS += npu
 ifeq ($(OPENIPC_VARIANT),ultimate)
 define HISILICON_OPENSDK_INSTALL_NPU_LIB
@@ -654,6 +761,10 @@ define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 755 -d $(TARGET_DIR)/usr/lib/sensors
 	$(foreach s,$(HISILICON_OPENSDK_SENSORS), \
 		$(INSTALL) -D -m 0644 $(@D)/libraries/sensor/gk7206v100/$(s).so $(TARGET_DIR)/usr/lib/sensors ; \
+	)
+	$(foreach a,$(HISILICON_OPENSDK_AINR_gk7206v100), \
+		$(INSTALL) -D -m 0644 $(@D)/libraries/sensor/gk7206v100/$(word 1,$(subst :, ,$(a)))/$(word 3,$(subst :, ,$(a))).xmm \
+			$(TARGET_DIR)/usr/share/aiisp/$(word 2,$(subst :, ,$(a)))/$(word 3,$(subst :, ,$(a))).xmm ; \
 	)
 	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
 	for ko in $(@D)/kernel/open_*.ko; do \
@@ -720,7 +831,18 @@ define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 644 $(@D)/kernel/open_hi_user.ko       $(HISILICON_OPENSDK_KMOD_DST)/hiuser.ko
 	$(INSTALL) -m 644 $(@D)/kernel/open_gpioi2c.ko       $(HISILICON_OPENSDK_KMOD_DST)/gpioi2c.ko
 	$(INSTALL) -m 644 $(@D)/kernel/open_nvp6134_ex.ko    $(HISILICON_OPENSDK_KMOD_DST)/nvp6134_ex.ko
+	$(HISILICON_OPENSDK_HI3520DV200_WDT)
 endef
+
+# The watchdog, for vigil: vigild feeds /dev/watchdog while its threads
+# turn, and load_hisilicon loads wdt.ko when it is there. The fixed driver
+# (magic close, a real timeout, the kernel thread feeding only until the
+# first open); other hi3520dv200 images keep going without one.
+ifeq ($(BR2_PACKAGE_VIGIL),y)
+define HISILICON_OPENSDK_HI3520DV200_WDT
+	$(INSTALL) -m 644 $(@D)/kernel/open_wdt.ko $(HISILICON_OPENSDK_KMOD_DST)/wdt.ko
+endef
+endif
 
 # hi3536dv100: the NVR's whole module set comes from openhisilicon -- OSAL and
 # wdt from the SDK's source, the MPP modules relinked from the SDK's .ko files
@@ -730,7 +852,8 @@ endef
 else ifeq ($(OPENIPC_SOC_FAMILY),hi3536dv100)
 HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/4.9.37/hisilicon
 HISILICON_OPENSDK_HI3536DV100_KO = osal wdt base sys vdec vfmw jpegd tde region \
-	vgs vpss vou hifb hdmi venc chnl jpege aio ai ao aenc adec acodec
+	vgs vpss vou hifb hdmi venc chnl jpege aio ai ao aenc adec acodec \
+	tlv_320aic31
 define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
 	for m in $(HISILICON_OPENSDK_HI3536DV100_KO); do \
@@ -738,6 +861,94 @@ define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
 			-o $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko $(@D)/kernel/open_$$m.ko || exit 1; \
 		chmod 644 $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko; \
 	done
+endef
+
+# hi3521dv100 (Hi3521DV100, Hi3520DV400): as hi3536dv100, on its 3.18 kernel.
+# OSAL and wdt from the SDK's source, the MPP modules relinked from its .ko
+# files; only the ones load_hisilicon loads ship.
+else ifeq ($(OPENIPC_SOC_FAMILY),hi3521dv100)
+HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/3.18.20/hisilicon
+HISILICON_OPENSDK_HI3521DV100_KO = osal wdt base sys vdec vfmw jpegd tde region \
+	vgs viu vpss vou hifb hdmi rc venc chnl vedu h264e h265e jpege vda ive \
+	aio ai ao aenc adec
+define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
+	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
+	for m in $(HISILICON_OPENSDK_HI3521DV100_KO); do \
+		$(TARGET_STRIP) --strip-unneeded --remove-section=.comment --remove-section=.note \
+			-o $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko $(@D)/kernel/open_$$m.ko || exit 1; \
+		chmod 644 $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko; \
+	done
+endef
+
+# hi3536cv100: as hi3521dv100 (the same die and kernel), from the module set
+# of its own SDK (Hi3536CV100_SDK_V1.0.4.0), which has no viu: the chip has
+# no video input.
+else ifeq ($(OPENIPC_SOC_FAMILY),hi3536cv100)
+HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/3.18.20/hisilicon
+HISILICON_OPENSDK_HI3536CV100_KO = osal wdt base sys vdec vfmw jpegd tde region \
+	vgs vpss vou hifb hdmi rc venc chnl vedu h264e h265e jpege vda ive \
+	aio ai ao aenc adec tlv_320aic31
+define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
+	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
+	for m in $(HISILICON_OPENSDK_HI3536CV100_KO); do \
+		$(TARGET_STRIP) --strip-unneeded --remove-section=.comment --remove-section=.note \
+			-o $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko $(@D)/kernel/open_$$m.ko || exit 1; \
+		chmod 644 $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko; \
+	done
+endef
+
+# hi3521a (Hi3521A, Hi3520DV300): as hi3536dv100 -- mmz, hi_media and the
+# drivers from the SDK's source, the MPP modules relinked from its .ko files
+# (OpenIPC/openhisilicon hi3521a.kbuild), installed stripped as open_*.ko for
+# load_hisilicon's `modprobe open_<m>`. Only the ones it loads ship.
+else ifeq ($(OPENIPC_SOC_FAMILY),hi3521a)
+HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/3.10.0/hisilicon
+ifeq ($(OPENIPC_SOC_MODEL),hi3531a)
+# The Hi3531A (HI3521A_DIE=hi3531a): what its load_hisilicon loads.
+HISILICON_OPENSDK_HI3521A_KO = mmz hiuser hi_media nvp6124 tp2823
+else
+# gpioi2c: the decoder's bus where the board puts it on two GPIOs the I2C0
+# controller cannot drive (load_hisilicon's ad_attach).
+HISILICON_OPENSDK_HI3521A_KO = mmz hiuser hi_media base sys vdec vfmw jpegd \
+	tde region vgs viu vpss vou hifb hdmi rc venc chnl h264e jpege vda ive \
+	nvp6124 tp2823 gpioi2c aio ai ao aenc adec
+endif
+define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
+	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
+	for m in $(HISILICON_OPENSDK_HI3521A_KO); do \
+		$(TARGET_STRIP) --strip-unneeded --remove-section=.comment --remove-section=.note \
+			-o $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko $(@D)/kernel/open_$$m.ko || exit 1; \
+		chmod 644 $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko; \
+	done
+endef
+
+# hi3536v100: the drivers the Hi3536 V100 SDK has source for (OpenIPC/
+# openhisilicon kernel/hi3536v100.kbuild). The closed MPP modules beside them
+# come from hisilicon-osdrv-hi3536v100, which load_hisilicon loads after
+# open_mmz, open_hi_media and open_hiuser.
+else ifeq ($(OPENIPC_SOC_FAMILY),hi3536v100)
+HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/3.10.0_hi3536/hisilicon
+HISILICON_OPENSDK_HI3536V100_KO = mmz hi_media hiuser hidmac hi_rtc wdt hi_ir \
+	hi_cipher gpioi2c tlv_320aic31
+define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
+	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
+	for m in $(HISILICON_OPENSDK_HI3536V100_KO); do \
+		$(TARGET_STRIP) --strip-unneeded --remove-section=.comment --remove-section=.note \
+			-o $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko $(@D)/kernel/open_$$m.ko || exit 1; \
+		chmod 644 $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko; \
+	done
+endef
+
+# hi3535 (kernel 3.4.35_hi3535) and hi3521v100 (3.0.8): the SDK's drv sources
+# replace its mmz.ko and hiuser.ko, installed under the vendor names
+# load_hisilicon insmods; the MPP modules stay the vendor's, from
+# hisilicon-osdrv-<family>.
+else ifneq ($(filter hi3535 hi3521v100,$(OPENIPC_SOC_FAMILY)),)
+HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/$(if $(filter hi3535,$(OPENIPC_SOC_FAMILY)),3.4.35_hi3535,3.0.8)/hisilicon
+define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
+	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
+	$(INSTALL) -m 644 $(@D)/kernel/open_mmz.ko          $(HISILICON_OPENSDK_KMOD_DST)/mmz.ko
+	$(INSTALL) -m 644 $(@D)/kernel/open_hi_user.ko      $(HISILICON_OPENSDK_KMOD_DST)/hiuser.ko
 endef
 
 else
@@ -812,7 +1023,7 @@ define HISILICON_OPENSDK_PRUNE_CV6XX_LITE
 endef
 endif
 
-ifneq ($(filter hi3516cv500 hi3516cv200 hi3516cv100 hi3516av100 hi3519v101 hi3516cv300 hi3520dv200 hi3536dv100 hi3516cv6xx hi3519dv500,$(OPENIPC_SOC_FAMILY)),)
+ifneq ($(filter hi3516cv500 hi3516cv200 hi3516cv100 hi3516av100 hi3519v101 hi3516cv300 hi3520dv200 hi3536dv100 hi3521dv100 hi3536cv100 hi3521a hi3536v100 hi3535 hi3521v100 hi3516cv6xx hi3519dv500,$(OPENIPC_SOC_FAMILY)),)
 define HISILICON_OPENSDK_FINALIZE_MODULES
 	$(if $(BR2_PER_PACKAGE_DIRECTORIES),rsync -a $(PER_PACKAGE_DIR)/hisilicon-opensdk/target/lib/modules/ $(TARGET_DIR)/lib/modules/)
 	rm -rf $(TARGET_DIR)/lib/modules/*/extra/open_*.ko
@@ -867,6 +1078,10 @@ endif
 #                                  66 KB → 130 KB source in recent
 #                                  cv500 dispatch work.
 #
+# Kbuild drops it in extra/ on 4.9 and in updates/ on the neo boards' 7.0
+# kernel, so both are cleared; neo shipped it for a while because only
+# extra/ was.
+#
 # It still compiles in CI (Kbuild unchanged) and cv500 keeps whatever
 # subset its own kbuild includes. open_adc.ko used to be skipped here too;
 # it is /dev/lsadc, the photocell input majestic's nightMode.adcReadout
@@ -879,7 +1094,8 @@ endif
 ifeq ($(OPENIPC_SOC_FAMILY),hi3516ev200)
 define HISILICON_OPENSDK_SKIP_UNUSED_EV200
 	$(if $(BR2_PER_PACKAGE_DIRECTORIES),rsync -a $(PER_PACKAGE_DIR)/hisilicon-opensdk/target/lib/modules/ $(TARGET_DIR)/lib/modules/)
-	rm -f $(TARGET_DIR)/lib/modules/*/extra/open_ive_neo.ko
+	rm -f $(TARGET_DIR)/lib/modules/*/extra/open_ive_neo.ko \
+		$(TARGET_DIR)/lib/modules/*/updates/open_ive_neo.ko
 	$(LINUX_RUN_DEPMOD)
 endef
 HISILICON_OPENSDK_TARGET_FINALIZE_HOOKS += HISILICON_OPENSDK_SKIP_UNUSED_EV200

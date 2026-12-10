@@ -67,13 +67,52 @@
 
 #include "gpiostep.h"
 
-/* Default pin map: pan (roll) = 3,4,72,73 ; tilt (pitch) = 69,59,58,57. */
+#ifdef GPIOSTEP_FH_PINCTRL
+#include <mach/pinctrl.h>
+
+/* FH885xV200: a pad keeps the function it booted with when its GPIO is
+ * claimed, and the motor pads of the Tuya F1602-D2 boot in functions 2 and 7
+ * (OpenIPC/majestic#412). The kernel's pin table names each GPIO as a device
+ * with one mux of the same name, its own pad, so that switches it. Every GPIO
+ * 0-63 has that entry on all six FH885xV2x0 parts, so a failure means a pin
+ * this module cannot drive, and the load is refused rather than stepping a
+ * coil that never moves. */
+static int mux_gpio(int gpio)
+{
+	char name[16];
+	int ret;
+
+	snprintf(name, sizeof(name), "GPIO%d", gpio);
+	ret = fh_pinctrl_smux(name, name, 0, 0);
+	if (ret) {
+		pr_err("gpiostep: gpio %d: its pad cannot be switched to it (%d)\n",
+		       gpio, ret);
+		return -EINVAL;
+	}
+	return 0;
+}
+#else
+static inline int mux_gpio(int gpio)
+{
+	return 0;
+}
+#endif
+
+/* module_param_array() writes the count only when the parameter is given.
+ * Built for Goke (GPIOSTEP_GK7205V510_PINS), the counts start at 4, so a plain
+ * insmod drives the GK7205V510 map: pan (roll) = 3,4,72,73 ; tilt (pitch) =
+ * 69,59,58,57. Built for any other SoC there is no default map: the counts
+ * start at 0, and a plain insmod is refused before it claims a pin, since
+ * that SoC's GPIOs 3, 4, 57... may drive something else entirely. */
+#ifdef GPIOSTEP_GK7205V510_PINS
 static int pan_gpios[4] = { 3, 4, 72, 73 };
 static int tilt_gpios[4] = { 69, 59, 58, 57 };
-/* module_param_array() writes the count only when the parameter is given, so
- * these start at the length of the defaults: a plain insmod uses the map above
- * rather than refusing it as "0 pins". */
 static int n_pan = 4, n_tilt = 4;
+#else
+static int pan_gpios[4];
+static int tilt_gpios[4];
+static int n_pan, n_tilt;
+#endif
 module_param_array(pan_gpios, int, &n_pan, 0444);
 MODULE_PARM_DESC(pan_gpios, "4 GPIO numbers for the pan coil");
 module_param_array(tilt_gpios, int, &n_tilt, 0444);
@@ -392,6 +431,12 @@ static int request_coil(const int pins[4], const char *label)
 				gpio_free(pins[i]);
 			return ret;
 		}
+		ret = mux_gpio(pins[i]);
+		if (ret) {
+			while (i >= 0)
+				gpio_free(pins[i--]);
+			return ret;
+		}
 		gpio_direction_output(pins[i], 0);
 	}
 	return 0;
@@ -439,6 +484,11 @@ static int request_sr(void)
 			pr_err("gpiostep: 74HC595 gpio %d is on a controller that can sleep\n",
 			       sr_gpios[i]);
 			ret = -EINVAL;
+			i++;
+			goto fail;
+		}
+		ret = mux_gpio(sr_gpios[i]);
+		if (ret) {
 			i++;
 			goto fail;
 		}
@@ -490,6 +540,10 @@ static int request_outputs(void)
 
 	if (n_pan_bits || n_tilt_bits)
 		pr_warn("gpiostep: pan_bits and tilt_bits only apply with sr_gpios; ignored\n");
+	if (!n_pan && !n_tilt) {
+		pr_err("gpiostep: no pin map: name the board's pan_gpios and tilt_gpios (or sr_gpios)\n");
+		return -EINVAL;
+	}
 	if (n_pan != 4 || n_tilt != 4) {
 		pr_err("gpiostep: need exactly 4 pan_gpios and 4 tilt_gpios\n");
 		return -EINVAL;

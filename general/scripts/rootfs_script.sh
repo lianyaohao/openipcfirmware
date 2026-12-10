@@ -24,9 +24,35 @@ date +TIME_STAMP=%s >> ${FILE}
 # whose recipe changed, so it is removed here on every build.
 rm -f ${TARGET_DIR}/etc/majestic.yaml
 
-CONF="USES_GLIBC=y|OSDRV_T30=y|OSDRV_V85X=y|LIBV4L=y|MAVLINK_ROUTER=y|RUBYFPV=y|ONYXFPV=y|WIFIBROADCAST=y|WIFIBROADCAST_NG=y|AUDIO_PROCESSING_OPENIPC=y"
+CONF="OSDRV_T30=y|OSDRV_V85X=y|LIBV4L=y|MAVLINK_ROUTER=y|RUBYFPV=y|ONYXFPV=y|WIFIBROADCAST=y|WIFIBROADCAST_NG=y|AUDIO_PROCESSING_OPENIPC=y"
 if ! grep -qP ${CONF} ${BR2_CONFIG}; then
-	rm -f ${TARGET_DIR}/usr/lib/libstdc++*
+	if grep -q "USES_GLIBC=y" "${BR2_CONFIG}"; then
+		# A glibc board used to keep libstdc++ unconditionally, because its
+		# vendor blobs may link it. Keep it only when something on the image
+		# names it -- as DT_NEEDED or as a dlopen() string, both raw bytes
+		# here. That over-matches, which is the safe way round. On
+		# ssc338q_ultimate nothing does (zerotier-one links its C++ runtime
+		# statically), and its 1.4 MB, 427 KB of xz, was what pushed the
+		# rootfs over 8192 KB. As in prune-libnl.sh, the pass must be able to
+		# see inside a binary (every dynamic ELF names libc.so) before an
+		# empty result is trusted.
+		libc_seen=$(find "${TARGET_DIR}" -type f ! -name 'libstdc++*' -print0 | xargs -0 -r grep -laF -e 'libc.so' 2>/dev/null | head -n 1)
+		stdcpp_used=$(find "${TARGET_DIR}" -type f ! -name 'libstdc++*' -print0 | xargs -0 -r grep -laF -e 'libstdc++.so' 2>/dev/null | head -n 1)
+		if [ -n "${libc_seen}" ] && [ -z "${stdcpp_used}" ]; then
+			echo "rootfs_script: nothing on this glibc image names libstdc++.so, dropping it"
+			rm -f "${TARGET_DIR}"/usr/lib/libstdc++*
+		fi
+	else
+		rm -f ${TARGET_DIR}/usr/lib/libstdc++*
+	fi
+fi
+
+# mosquitto builds its C++ binding wherever the toolchain has C++, and the
+# binding cannot load once libstdc++ is gone above. Nothing here links it, and
+# it is the last thing naming libgcc_s on a C++-free image (hi3516cv6xx
+# ultimate without zerotier-one), which keeps that alive below too.
+if [ ! -e "${TARGET_DIR}/usr/lib/libstdc++.so.6" ]; then
+	rm -f "${TARGET_DIR}"/usr/lib/libmosquittopp*
 fi
 
 if grep -q "USES_MUSL=y" ${BR2_CONFIG}; then
@@ -67,10 +93,11 @@ if [ -z "$(find ${TARGET_DIR}/bin ${TARGET_DIR}/sbin ${TARGET_DIR}/usr/bin ${TAR
 	fi
 fi
 
-# The overlay's WireGuard client drives wg, which only wireguard-tools installs.
+# The overlay's WireGuard client drives wg, which only wireguard-tools (or
+# wireguard-tools-openipc, its fork for 3.0-header toolchains) installs.
 # Without it /usr/sbin/wireguard can never bring wg0 up, so it goes with its
 # init script and interface stanza: 0.7KB of squashfs on hi3516cv6xx lite.
-if ! grep -q '^BR2_PACKAGE_WIREGUARD_TOOLS=y' ${BR2_CONFIG}; then
+if ! grep -qE '^BR2_PACKAGE_WIREGUARD_TOOLS(_OPENIPC)?=y' ${BR2_CONFIG}; then
 	rm -f ${TARGET_DIR}/usr/sbin/wireguard ${TARGET_DIR}/etc/init.d/S98wireguard \
 		${TARGET_DIR}/etc/network/interfaces.d/wg0
 fi
@@ -143,28 +170,44 @@ fi
 # volumes right after this script and before post-image, so the FIT has to
 # exist by now. The kernel and its DTB come straight from the kernel tree --
 # BINARIES_DIR only gets the uImage, which has the DTB appended and is what the
-# NOR image still boots.
+# NOR image still boots. The .its names them as the kernel tree has them:
+# its kernel (zImage on arm, Image.gz on arm64) from arch/<arch>/boot, each DTB
+# from arch/<arch>/boot/dts, by its path there (vendor/<name>.dtb on arm64).
 NAND_FIT_ITS="${BR2_EXTERNAL_GENERAL_PATH}/../br-ext-chip-${OPENIPC_SOC_VENDOR}/board/${OPENIPC_SOC_FAMILY}/nand-fit.its"
 # One built for another board in a reused output directory must not ride along:
 # repack packs whatever fitImage it finds. (cv6xx makes its own in post-image,
 # which runs after this.)
 rm -f "${BINARIES_DIR}/fitImage"
 if [ -f "${NAND_FIT_ITS}" ] && grep -q "^BR2_TARGET_ROOTFS_UBI=y" "${BR2_CONFIG}"; then
-	KBOOT=$(ls -d "${BUILD_DIR}"/linux-*/arch/arm/boot 2>/dev/null | grep -v headers | head -1)
+	# The kernel's architecture comes from the config: an arm64 kernel tree
+	# has an arch/arm/boot directory too, so testing which one exists can
+	# pick the wrong one.
+	KARCH=arm
+	grep -q "^BR2_aarch64=y" "${BR2_CONFIG}" && KARCH=arm64
+	KBOOT=$(ls -d "${BUILD_DIR}"/linux-*/arch/${KARCH}/boot 2>/dev/null | grep -v headers | head -1)
 	FIT_DIR="${BINARIES_DIR}/nand-fit"
 	rm -rf "${FIT_DIR}" && mkdir -p "${FIT_DIR}" || exit 1
 	# @SOC@ is the SoC the FIT is stamped with (sysupgrade's fit_soc reads it);
 	# @PLATFORM@ the BUILD_PLATFORM above (fit_platform reads that one);
 	# @DTB@ is for a family .its whose models each build their own
-	# <model>-demb.dtb (hi3516ev200 family). An .its naming its DTB outright
-	# has no @DTB@ and is copied as it is.
+	# <model>-demb.dtb (hi3516ev200 family); @KERNEL_DTB@ for one whose
+	# defconfigs each name an in-tree devicetree of their own (rv1126 family:
+	# the first of BR2_LINUX_KERNEL_INTREE_DTS_NAME). An .its naming its DTB
+	# outright has neither and is copied as it is.
+	KERNEL_DTB=$(sed -n 's/^BR2_LINUX_KERNEL_INTREE_DTS_NAME="\([^" ]*\).*/\1.dtb/p' "${BR2_CONFIG}")
 	sed -e "s/@SOC@/${OPENIPC_SOC_MODEL}/" -e "s/@PLATFORM@/${PLATFORM}/" \
 		-e "s/@DTB@/${OPENIPC_SOC_MODEL}-demb.dtb/g" \
+		-e "s#@KERNEL_DTB@#${KERNEL_DTB}#g" \
 		"${NAND_FIT_ITS}" > "${FIT_DIR}/nand-fit.its" || exit 1
-	cp "${KBOOT}/zImage" "${FIT_DIR}/" || { echo "NAND FIT: no zImage in ${KBOOT}" >&2; exit 1; }
-	# Every DTB the stamped .its names, from the kernel's dts output.
-	for dtb in $(grep -o '/incbin/("[^"]*\.dtb")' "${FIT_DIR}/nand-fit.its" | sed 's/.*("\(.*\)")/\1/'); do
-		cp "${KBOOT}/dts/${dtb}" "${FIT_DIR}/" || { echo "NAND FIT: no ${dtb} in ${KBOOT}/dts" >&2; exit 1; }
+	# Every file the stamped .its names: DTBs from the kernel's dts output, at
+	# the path the .its gives them, the kernel from the boot directory.
+	for f in $(grep -o '/incbin/("[^"]*")' "${FIT_DIR}/nand-fit.its" | sed 's/.*("\(.*\)")/\1/'); do
+		case "${f}" in
+			*.dtb) src="${KBOOT}/dts/${f}" ;;
+			*) src="${KBOOT}/${f}" ;;
+		esac
+		mkdir -p "${FIT_DIR}/$(dirname "${f}")" &&
+			cp "${src}" "${FIT_DIR}/${f}" || { echo "NAND FIT: no ${src}" >&2; exit 1; }
 	done
 	"${HOST_DIR}/bin/mkimage" -f "${FIT_DIR}/nand-fit.its" "${BINARIES_DIR}/fitImage" || exit 1
 	rm -rf "${FIT_DIR}"
@@ -255,4 +298,28 @@ if [ -f "${STRIPPER}" ]; then
 		exit 1
 	fi
 	rm -f "${STRIP_TMP}" "${STRIP_ERR}"
+fi
+
+# eMMC images carry a small ext4 rootfs inside a much larger partition: the
+# rv1109_emmc_lite target builds 48 MiB, while system_a is 736 MiB. Grow the
+# filesystem to the partition on the first boot (resize2fs is online-safe and
+# a no-op once the filesystem already spans it), so the vendor media
+# libraries and a full majestic fit. Only images that ship resize2fs and an
+# ext4 rootfs get the script; NAND/UBI images do not.
+if grep -q '^BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y' "${BR2_CONFIG}" &&
+   grep -q '^BR2_TARGET_ROOTFS_EXT2_4=y' "${BR2_CONFIG}"; then
+	cat > "${TARGET_DIR}/etc/init.d/S39resize" <<'RESIZE_EOF'
+#!/bin/sh
+# Grow the root filesystem to the partition it lives in. On a filesystem
+# that already fills the partition this only reads the superblock.
+[ -x /sbin/resize2fs ] || exit 0
+case "$(awk '$2 == "/" {print $3}' /proc/mounts 2>/dev/null)" in
+ext2|ext3|ext4)
+	if ! resize2fs /dev/root >/dev/null 2>&1; then
+		echo "S39resize: resize2fs /dev/root failed" > /dev/kmsg 2>/dev/null || true
+	fi
+	;;
+esac
+RESIZE_EOF
+	chmod 755 "${TARGET_DIR}/etc/init.d/S39resize"
 fi

@@ -31,6 +31,10 @@ jobs:
         run: |
           set -eu
           ALL=$(sed -e 's/#.*//' <<'LIST'
+          # Axera: toolchain-only configs, no firmware image yet (#2670).
+          ax620e_toolchain
+          ax620u_toolchain
+
           # Sigmastar
           # infinity3: msc313e/msc316dc/msc316dm share this one.
           msc313e_lite
@@ -52,8 +56,14 @@ jobs:
           hi3516ev200_lite
           hi3519v101_lite
           hi3520dv200_lite
+          hi3521dv100_lite
+          # The hisilicon-hi3521a toolchain, from its Cortex-A9 board: the
+          # family's A7s (Hi3521A, Hi3520DV300) run A9 code, but the Hi3531A's
+          # A9 has no VFPv4, and an A7-built libm and libgcc_s use its FMA.
+          hi3531a_lite
           hi3536cv100_lite
           hi3536dv100_lite
+          hi3536v100_lite
 
           # Goke
           gk7102_lite
@@ -66,6 +76,8 @@ jobs:
           t21_lite
           t31_lite
           t40_lite
+          # Toolchain-only config: the T41 boards come in #2877.
+          t41_toolchain
 
           # Allwinner
           v851s_lite
@@ -75,6 +87,7 @@ jobs:
 
           # Anyka
           ak3918ev300_lite
+          ak3918av100_lite
 
           # Fullhan
           fh8626v100_lite
@@ -86,10 +99,13 @@ jobs:
 
           # Novatek
           nt98562_lite
+          nt98323_lite
 
           # Rockchip
           rv1106_lite
           rv1126_lite
+          # aarch64 musl, 6.1 headers, for rk3588_lite and rk3568_lite.
+          rk35xx_toolchain
 
           # Xiongmai
           xm510_lite

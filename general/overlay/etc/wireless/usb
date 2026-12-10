@@ -26,9 +26,40 @@ if [ -e $power ] && [ "$(cat $power)" = 0 ]; then
 	sleep 2
 fi
 
+# Generic AIC8800 (aic8800-openipc, USB): the module is aic8800.ko, and the
+# package installs the chosen chip variant's firmware under /lib/firmware,
+# where the driver looks by default. wlan0 appears only after the firmware
+# upload and the chip's restart on USB, some 5-6 s after modprobe on a T41LQ:
+# S40network set the MAC and brought up a wlan0 that did not exist yet, and
+# it stayed down.
+if [ "$1" = "aic8800-generic" ]; then
+	modprobe aic8800 || exit 1
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ]
+	exit $?
+fi
+
 # Generic MT7601U
 if [ "$1" = "mt7601u-generic" ]; then
 	modprobe mt7601u
+	exit 0
+fi
+
+# Generic Ralink RT2770/RT2870, RT3070/3071/3072, RT3370, RT3572, RT5370/5372
+# and RT5572: the kernel's own rt2800usb, on mac80211
+if [ "$1" = "rt2800usb-generic" ]; then
+	modprobe rt2800usb
+	exit 0
+fi
+
+# Generic MT7601U on a kernel older than the mt7601u driver (Linux 4.2):
+# MediaTek's own STA driver, mt7601u-openipc, which comes up as wlan0
+if [ "$1" = "mt7601sta-generic" ]; then
+	modprobe mt7601sta
 	exit 0
 fi
 
@@ -38,10 +69,20 @@ if [ "$1" = "rtl8188eu-generic" ]; then
 	exit 0
 fi
 
-# Generic RTL8188FU
+# Generic RTL8188FU. wlan0 appears only once the driver has probed the
+# adapter, which can still be enumerating on USB when S40network gets here --
+# and in failsafe-rescue, which runs S40network a few seconds earlier than a
+# normal boot does, it was: ifup found no wlan0 and the camera stayed off the
+# network (#3097). Wait for it, as aic8800-generic does.
 if [ "$1" = "rtl8188fu-generic" ]; then
-	modprobe 8188fu
-	exit 0
+	modprobe 8188fu || exit 1
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ]
+	exit $?
 fi
 
 # Generic RTL8733BU
@@ -133,6 +174,14 @@ if [ "$1" = "atbm603x-gk7205v300-xm-g6s" ]; then
   devmem 0x100C0080 32 0x530
   set_gpio 7 0
 	modprobe atbm603x_wifi_usb
+	exit 0
+fi
+
+# AK3918EV300L gzhongshi HVT3610S3: an ATBM6012B on USB, powered from GPIO 70
+# (wifi_power in its stock firmware's dev_gpio.cfg)
+if [ "$1" = "atbm603x-ak3918ev300l-hvt3610s3" ]; then
+	set_gpio 70 1
+	modprobe atbm603x_wifi_usb 2>/dev/null || modprobe atbm603x_comb_wifi_usb
 	exit 0
 fi
 
@@ -327,9 +376,12 @@ if [ "$1" = "rtl8188fu-t31-aosu-c5l" ]; then
 fi
 
 # T31 CamHi
+# The T31 kernel has the vendor MT7601 STA driver built in
+# (CONFIG_MT7601_STA, "wlan0"), so powering the dongle is all this needs:
+# there is no mt7601u.ko to load, and mac80211, which this used to load,
+# is not the stack that driver uses (#2412).
 if [ "$1" = "mt7601u-t31-camhi" ]; then
 	set_gpio 61 0
-	modprobe mac80211
 	exit 0
 fi
 
@@ -368,14 +420,15 @@ if [ "$1" = "rtl8188fu-t31-aoni-e97vj62" ]; then
   exit 0
 fi
 
-# Xiongmai V200 series. The USB host is the vendor's dwc2 and xm_usb0, which
-# load_xiongmai only loads after S40network, so the profile loads them. The
+# Xiongmai V200 series. The USB host is dwc2 and xm_usb0 (open_dwc2 and
+# open_xm_usb0 where built, the vendor's otherwise), which load_xiongmai
+# only loads after S40network, so the profile loads them. The
 # dongle's power pad is cycled as the vendor's wifi_pdn.ko does: output high
 # (off) for 2 s, then low (on) for 2 s; pad register 0x10020000 + 4 * pad.
 # $1: power pad, 0 for none. $2: driver module.
 xm_v200_wifi() {
-	modprobe dwc2
-	modprobe xm_usb0
+	modprobe open_dwc2 2>/dev/null || modprobe dwc2
+	modprobe open_xm_usb0 2>/dev/null || modprobe xm_usb0
 	if [ "$1" -gt 0 ]; then
 		pad=$(printf 0x%x $((0x10020000 + $1 * 4)))
 		devmem "$pad" 32 0xc00
@@ -417,10 +470,57 @@ if [ "$1" = "atbm606x-xm535d2-x9-we2q" ]; then
 	exit $?
 fi
 
+# XM232 X6S-WEQ-H: ATBM6132CU, its power pad 11 (the vendor's wifi_pdn value)
+if [ "$1" = "atbm606x-xm232-x6s-weq-h" ]; then
+	xm_v200_wifi 11 atbm606x_wifi_usb
+	exit $?
+fi
+
 # XM535W1 X2W-WNG: ATBM6012B-X
 if [ "$1" = "atbm603x-xm535w1-x2w-wng" ]; then
 	xm_v200_wifi 163 atbm603x_comb_wifi_usb
 	exit $?
 fi
+
+# XM530/XM550 AltoBeam ATBM6032 (USB 007a:8888). The power GPIO differs per
+# board, so it comes from the wifipdn variable, which the device's customizer
+# in OpenIPC/builder sets. A failure here sends S40network to the wired port
+# instead of an ifup of a wlan0 that does not exist.
+if [ "$1" = "atbm603x-xm530" ]; then
+	pdn=$(fw_printenv -n wifipdn 2>/dev/null)
+	if [ -z "$pdn" ]; then
+		echo "atbm603x-xm530: wifipdn is not set" >&2
+		exit 1
+	fi
+	modprobe dwc_otg || exit 1
+	modprobe wifi_pdn value="$pdn" || exit 1
+	modprobe atbm603x_wifi_usb || exit 1
+	# wlan0 appears once the dongle has enumerated and taken its firmware
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ]
+	exit $?
+fi
+
+# FH8852V200 RTL8733BU (USB 0bda:f72b). Nothing else loads the dwc2 USB host
+# on this SoC; the false overcurrent from its VBUS sense is handled in the
+# kernel (CONFIG_USB_DWC2_VBVALIDOVEN). A failure here sends S40network to the
+# wired port instead of an ifup of a wlan0 that does not exist.
+if [ "$1" = "rtl8733bu-fh8852v200" ]; then
+	modprobe dwc2 || exit 1
+	modprobe 8733bu || exit 1
+	# wlan0 appears once the dongle has enumerated and taken its firmware
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ]
+	exit $?
+fi
+
 
 exit 1
