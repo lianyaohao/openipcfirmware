@@ -1,0 +1,42 @@
+#!/bin/sh
+#
+# Start/stop mavlink-routerd (UART <-> UDP router)
+#
+# Endpoints come from /etc/mavlink.conf only. No 4G package is required, which
+# is why this script must not source /etc/4G_LTE.conf: on a variant without the
+# 4G stack that file is absent and busybox ash aborts the whole script when a
+# special builtin (.) fails, leaving mavlink-routerd never started.
+#
+
+CONF=/etc/mavlink.conf
+
+case "$1" in
+  start)
+	if pidof mavlink-routerd >/dev/null 2>&1; then
+		echo "mavlink-routerd already running"
+	else
+		echo "Starting mavlink-routerd service..."
+		mavlink-routerd -c "$CONF" </dev/null >/dev/null 2>&1 &
+	fi
+	;;
+  stop)
+	echo "Stopping mavlink-routerd service..."
+	kill $(pidof mavlink-routerd) 2>/dev/null
+	;;
+  restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+  status)
+	if pidof mavlink-routerd; then
+		echo running
+	else
+		echo stopped
+		exit 1
+	fi
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart|status}"
+	exit 1
+esac
